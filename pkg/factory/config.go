@@ -78,10 +78,22 @@ type Configuration struct {
 	NrfCertPem      string             `yaml:"nrfCertPem,omitempty" valid:"optional"`
 }
 
+// DbConnectorType values that select the trust anchor. "trust-anchor-sdk" is the name used
+// while the old and new connectors existed side by side (phases 5-6); it is kept as an alias.
+const (
+	DbTypeTrustAnchor    DbType = "trust-anchor"
+	DbTypeTrustAnchorSDK DbType = "trust-anchor-sdk"
+)
+
+// UsesTrustAnchor reports whether UDR stores its data in the trust anchor.
+func (c *Configuration) UsesTrustAnchor() bool {
+	return c.DbConnectorType == DbTypeTrustAnchor || c.DbConnectorType == DbTypeTrustAnchorSDK
+}
+
 type TrustAnchorConfig struct {
 	// Addr is the TA's gRPC address, e.g. "127.0.0.1:9000" or "trust-anchor:9000".
 	Addr string `yaml:"addr"`
-	// The fields below are used only by dbConnectorType "trust-anchor-sdk".
+	// The fields below are optional.
 
 	// OwnerID is the owner UDR acts as on the TA's legacy listener (TA config admin-owner-id).
 	// 0 means 1.
@@ -122,10 +134,10 @@ func (c *Configuration) validate() (bool, error) {
 		}
 	}
 
-	if c.DbConnectorType == "trust-anchor-sdk" {
+	if c.UsesTrustAnchor() {
 		// No default address: in a container "localhost" would be the UDR itself.
 		if c.TrustAnchor == nil || c.TrustAnchor.Addr == "" {
-			return false, fmt.Errorf("dbConnectorType trust-anchor-sdk needs configuration.trustAnchor.addr")
+			return false, fmt.Errorf("dbConnectorType %s needs configuration.trustAnchor.addr", c.DbConnectorType)
 		}
 		if c.TrustAnchor.CallTimeout < 0 {
 			return false, fmt.Errorf("configuration.trustAnchor.callTimeout must not be negative")

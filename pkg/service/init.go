@@ -7,7 +7,6 @@ import (
 	"os"
 	"runtime/debug"
 	"sync"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
@@ -25,8 +24,6 @@ import (
 	"github.com/free5gc/util/metrics"
 	"github.com/free5gc/util/metrics/utils"
 	// [MONGO REMOVED] "github.com/free5gc/util/mongoapi"
-
-	"github.com/free5gc/udr/internal/ta"
 )
 
 type UdrApp struct {
@@ -187,7 +184,7 @@ func (a *UdrApp) deregisterFromNrf() {
 	logger.InitLog.Infof("Deregister from NRF successfully")
 }
 
-// connectTrustAnchorSDK connects the trust-anchor-sdk connector BEFORE UDR registers at
+// connectTrustAnchorSDK connects the trust-anchor connector BEFORE UDR registers at
 // NRF: otherwise UDM could find UDR and send requests that can only fail. It keeps
 // retrying until it works or UDR is stopped. Other connector types: nothing to do.
 // It returns false if UDR must not start.
@@ -239,27 +236,6 @@ func (a *UdrApp) Start() {
 	// [MONGO REMOVED] 	return
 	// [MONGO REMOVED] }
 
-	// Connect to Trust Anchor (old "trust-anchor" connector only; "trust-anchor-sdk"
-	// connected in connectTrustAnchorSDK above)
-	taAddr := "localhost:9000" // default
-	if config.Configuration.TrustAnchor != nil && config.Configuration.TrustAnchor.Addr != "" {
-		taAddr = config.Configuration.TrustAnchor.Addr
-	}
-	if config.Configuration.DbConnectorType == "trust-anchor" {
-		if err := ta.TaInit(taAddr); err != nil {
-			logger.InitLog.Errorf("Trust Anchor initialisation failed: %v. Starting background reconnection...", err)
-			go func() {
-				for {
-					time.Sleep(3 * time.Second)
-					if err := ta.TaInit(taAddr); err == nil {
-						logger.InitLog.Infof("Trust Anchor reconnected successfully in background!")
-						break
-					}
-				}
-			}()
-		}
-	}
-
 	// Graceful deregister when panic
 	defer func() {
 		if p := recover(); p != nil {
@@ -297,13 +273,10 @@ func (a *UdrApp) terminateProcedure() {
 	a.CallServerStop()
 	a.deregisterFromNrf()
 
-	// Close Trust Anchor connection
-	if err := ta.TaClose(); err != nil {
-		logger.MainLog.Errorf("Failed to close Trust Anchor client: %v", err)
-	}
+	// Close the trust anchor connection
 	if c, ok := a.processor.DbConnector.(*tasdkdb.Connector); ok {
 		if err := c.Close(); err != nil {
-			logger.MainLog.Errorf("Failed to close Trust Anchor (tasdk) connection: %v", err)
+			logger.MainLog.Errorf("Failed to close the trust anchor connection: %v", err)
 		}
 	}
 }

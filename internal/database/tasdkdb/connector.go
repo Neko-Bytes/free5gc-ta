@@ -1,5 +1,5 @@
 // Package tasdkdb is UDR's database connector on top of tasdk
-// (dbConnectorType: trust-anchor-sdk).
+// (dbConnectorType: trust-anchor; "trust-anchor-sdk" is an alias).
 //
 // It implements database.DbConnector, so UDR's handlers (sbi/processor) stay exactly as
 // upstream free5gc wrote them. The handlers speak MongoDB terms (collection name + bson
