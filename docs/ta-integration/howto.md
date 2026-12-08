@@ -54,6 +54,19 @@ cd free5gc/tasdk && go test -tags=interop -count=1 -v ./interop/
 
 UDR alone still needs NRF to register; NRF needs MongoDB (`config/nrfcfg.yaml`).
 
+## Test UDR by hand (without the whole core)
+
+1. Start NRF with a copy of `config/nrfcfg.yaml` that sets `oauth: false` (otherwise every call needs a token).
+2. Start UDR in `trust-anchor-sdk` mode. Wait for `Server started` in its log.
+3. The subscriber must exist in the TA (owner + data + phonebook entry). Until phase 6, there is no tool
+   for this in the repo; see LOG.md "Phase 5 against the real TA" for how it was done.
+4. Call UDR, for example:
+   ```sh
+   B=http://127.0.0.4:8000/nudr-dr/v2/subscription-data
+   curl -i $B/imsi-208930000000001/authentication-data/authentication-subscription   # 200
+   curl -i $B/imsi-208930000000099/authentication-data/authentication-subscription   # 404 USER_NOT_FOUND
+   ```
+
 ## Switch back
 
 Set `dbConnectorType: trust-anchor` again and rebuild. Data written by the new connector uses

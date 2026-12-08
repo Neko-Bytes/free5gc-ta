@@ -108,3 +108,35 @@ Newest entry at the bottom. Each entry: what was done, how it was checked, what 
 - `TestNoLinkIsDenied` passed: reading another owner's category without a link gives
   `PERMISSION_DENIED` (→ `taconn.ErrDenied`). The proto comment that says "empty value" is outdated.
 - Left in the TA (cannot be deleted): owner 2, values in category `0x7f` of owners 1 and 2.
+
+## 2026-12-08 — Phase 5 against the real TA (UDR + NRF, calls with curl)
+
+**Setup** (all temporary, in the Claude scratchpad; the repo's `bin/` and `config/` were not changed):
+- UDR built from `feature/ta-sdk` with `go build ./cmd`. Config = `config/udrcfg.yaml` with
+  `dbConnectorType: trust-anchor-sdk`.
+- NRF = existing `bin/nrf` with a config copy that sets `oauth: false`, so curl needs no token.
+- Test subscriber `imsi-208930000000001` written with a small tasdk program (what phase 6 will do):
+  `AddOwner` → owner 4; `auth` and `amData_20893` in category 3; phonebook entry written **last**.
+
+**Startup log**: `[tasdk] connecting` → `[tasdk] connected` → `register to NRF successfully` →
+`Server started`. The order of decision D11 works.
+
+**Calls** (base `http://127.0.0.4:8000/nudr-dr/v2/subscription-data`):
+
+| # | Call | Result | As expected? |
+|---|---|---|---|
+| 1 | GET `/{ue}/authentication-data/authentication-subscription` | 200, record | yes |
+| 2 | GET `/{ue}/20893/provisioned-data/am-data` | 200, record | yes |
+| 3 | GET auth-subscription, unknown SUPI | 404 `USER_NOT_FOUND` | yes |
+| 4 | GET am-data, PLMN 20894 (no record) | 404 `DATA_NOT_FOUND` | yes |
+| 5 | PATCH auth-subscription, replace `/sequenceNumber` (what UDM does) | 204; GET shows the new SQN | yes |
+| 6 | PUT authentication-status, then GET | 204, then 200 with the record | yes |
+| 7 | PUT authentication-status, unknown SUPI | **204**; UDR log: `tasdkdb: user not found` | connector yes; handler ignores the error (upstream code, known item) |
+| 8 | PUT amf-3gpp-access, then GET | 204, then 200 | yes |
+| 9 | GET sm-data, no records | 200 `{"sharedSmSubsDataIds":null}` | yes: same as with MongoDB (empty list) |
+
+- Log warning `unexpected end of JSON input` during call 9: upstream handler `HandleQuerySmData`
+  parses the optional `single-nssai` query even when it is missing. Harmless.
+- Shutdown (Ctrl-C): SBI stopped, deregistered from NRF, UDR terminated.
+- Not tested here: a TA outage while UDR runs (covered by unit tests), a full core with UE registration
+  (phase 7).

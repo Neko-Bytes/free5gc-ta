@@ -84,9 +84,12 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 - [x] UDR never creates owners; unknown SUPI → 404 USER_NOT_FOUND; TA errors → 500, never 404
 - [x] PUT = top-level merge like Mongo's `$set`; PATCH = RFC 6902 via json-patch/v5 like the Mongo path
 - [x] Tests with MemBackend (`connector_test.go`, `filter_test.go`, `pkg/factory/config_test.go`); whole UDR suite green
-- [ ] Run UDR with `trust-anchor-sdk` against a real TA and a real core (needs a running TA)
+- [x] Run UDR with `trust-anchor-sdk` against the real TA (UDR + NRF, Nudr calls with curl): 11 calls as expected.
+      See LOG.md 2026-12-08 "Phase 5 against the real TA"
+- [ ] Run with the whole core and a UE registration (moved to phase 7: needs subscribers provisioned by phase 6)
 - [ ] Known, not changed (handler code untouched): some handlers log a failed PUT and still answer 204
       (e.g. `processor/amf3_gpp_access_registration_document.go:50-54`). Fix later in the handlers if needed.
+      Seen on the real TA: PUT authentication-status for an unknown SUPI → 204 (`processor/authentication_status_document.go:27-31`).
 - [ ] Known limit: identity lookup by GPSI does not work (the phonebook is keyed by SUPI)
 
 ### Phase 6: webconsole on tasdk (`provision`)
@@ -127,4 +130,5 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 - 2026-12-08: phase 0 done; phase 1 code and tests written, not yet compiled.
 - 2026-12-08: phases 1-3 green (`go vet`, `go test -race`). Phase 4 tests written and compile; not run (no TA running).
 - 2026-12-08: phase 4 run against the real TA (Docker): 5/5 interop tests pass.
+- 2026-12-08: phase 5 run against the real TA (UDR + NRF + curl): all checks as expected.
 - 2026-12-08: phase 5 done in code: UDR `trust-anchor-sdk` connector, config, startup; UDR `go vet` + `go test -race ./...` green. Not yet run against a real TA.
