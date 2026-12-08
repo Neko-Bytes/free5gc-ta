@@ -11,13 +11,13 @@ configuration:
     tls: # the local path of TLS key
       pem: cert/udr.pem # UDR TLS Certificate
       key: cert/udr.key # UDR TLS Private key
-  dbConnectorType: trust-anchor 
+  dbConnectorType: trust-anchor # mongodb or trust-anchor (see docs/ta-integration/)
   mongodb:
     name: free5gc # Database name in MongoDB
     url: mongodb://localhost:27017 # URL of MongoDB
   trustAnchor:
     addr: 127.0.0.1:9000
-    # Used only by dbConnectorType: trust-anchor-sdk (tasdk, see docs/ta-integration/PLAN.md phase 5):
+    # Optional (see docs/ta-integration/udr.md):
     # ownerId: 1               # owner on the TA's legacy listener (TA admin-owner-id); default 1
     # callTimeout: 2s          # limit per TA call; default 2s
     # phonebookCacheTtl: 30s   # ueId -> owner cache; default 30s, negative = off

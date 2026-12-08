@@ -5,10 +5,11 @@ UDR has three database modes, chosen by `dbConnectorType` in `config/udrcfg.yaml
 | Value | Code | Status |
 |---|---|---|
 | `mongodb` | `internal/database/mongodb` | upstream code; Mongo connect is commented out in this fork |
-| `trust-anchor` | `internal/database/tadb` + `internal/ta` | the first TA version; still the active setting |
-| `trust-anchor-sdk` | `internal/database/tasdkdb` + `tasdk` | the new version (phase 5) |
+| `trust-anchor` | `internal/database/tasdkdb` + `tasdk` | **the active setting** |
+| `trust-anchor-sdk` | same as `trust-anchor` | alias: the name used in phases 5-6 |
 
-The old and new TA modes live side by side until the new one is proven (phase 7 removes the old one).
+The first TA connector (`internal/database/tadb` + `internal/ta`) was removed in phase 7.
+`factory.Configuration.UsesTrustAnchor()` is the one place that knows which values mean "TA".
 
 ## The new connector: `internal/database/tasdkdb`
 
@@ -34,7 +35,7 @@ Rules:
 
 ## Startup (`pkg/service/init.go`)
 
-In `trust-anchor-sdk` mode, `Start()` first calls `connectTrustAnchorSDK()`:
+In TA mode, `Start()` first calls `connectTrustAnchorSDK()`:
 1. Dial the TA (`taconn.DialWithRetry`), retrying every 2 s and logging each failed attempt.
 2. Only when connected: register at NRF and start the HTTP server.
 3. If UDR is stopped while waiting, or the TA rejects the identity, UDR exits.
@@ -47,7 +48,7 @@ On shutdown, `terminateProcedure` closes the TA connection.
 ## Configuration (`pkg/factory/config.go`)
 
 ```yaml
-dbConnectorType: trust-anchor-sdk
+dbConnectorType: trust-anchor
 trustAnchor:
   addr: 127.0.0.1:9000      # required; no default (in a container localhost is wrong)
   ownerId: 1                # optional, default 1 (TA admin-owner-id)
@@ -58,8 +59,8 @@ A missing `addr` stops UDR at startup with a clear message. Tests: `pkg/factory/
 
 ## Other changes
 
-- `internal/ta-pb/` was **deleted**; the old `internal/ta` now imports `tasdk/pb`.
-  Reason: Go's protobuf library panics at startup when two copies of the same `.proto` are in
+- `internal/ta-pb/` was **deleted** in phase 5 (the old `internal/ta` then used `tasdk/pb`
+  until it was deleted too, in phase 7). Reason: Go's protobuf library panics at startup when two copies of the same `.proto` are in
   one program (`protoregistry` default `conflictPolicy = "panic"`).
 - `go.mod`: requires tasdk with `replace => ../../tasdk`. Consequence: UDR builds only inside the
   free5gc checkout (the parent folder must contain `tasdk/`).

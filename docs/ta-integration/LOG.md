@@ -194,3 +194,16 @@ webconsole with an unchanged copy of `config/webuicfg.yaml`. Login `admin`/`free
 - Found: `.gitmodules` pointed `webconsole` to upstream free5gc, but its commits exist only in the fork.
   Fixed together with the phase 6 pointer (branch `submodule-webconsole-ta-sdk`).
 - Left in the TA: owner 5 (tombstoned data). Left in MongoDB: nothing new.
+
+## 2026-12-08 — Phase 7, steps 1-2: old UDR TA code removed, `trust-anchor` = tasdk
+
+- Deleted `NFs/udr/internal/ta/` and `NFs/udr/internal/database/tadb/` (the first TA connector).
+- `init.go`: old `TaInit` (start) and `TaClose` (stop) removed; unused `time` import removed.
+- `dbConnectorType: trust-anchor` now selects `tasdkdb`; `trust-anchor-sdk` is an alias
+  (`factory.Configuration.UsesTrustAnchor()`, decisions D21). `config/udrcfg.yaml` keeps
+  `trust-anchor`; only its comments changed.
+- `go mod tidy`: `google.golang.org/grpc` moved to indirect (UDR no longer imports it itself).
+- Tests: UDR vet clean, `-race` all pass (`TestConnectorTypes` replaces `TestOldConnectorTypesStillValid`).
+- Smoke test with the unchanged `config/udrcfg.yaml` + Docker TA: `[tasdk] connected` → NRF →
+  `Server started`; `imsi-208930000000001` → 200, unknown SUPI → 404 `USER_NOT_FOUND`.
+- From now on: Claude only commits; the user pushes.

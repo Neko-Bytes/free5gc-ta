@@ -41,10 +41,10 @@ cd free5gc/tasdk && go test -tags=interop -count=1 -v ./interop/
 - Optional: `TA_ADDR=host:port` and `TA_ADMIN_OWNER=1`.
 - Each run leaves one new owner and a few test values in the TA. They cannot be deleted.
 
-## Switch UDR to the new connector
+## Run UDR on the TA
 
-1. In `free5gc/config/udrcfg.yaml` set `dbConnectorType: trust-anchor-sdk`
-   (keep `trustAnchor.addr`; the other `trustAnchor` lines are optional).
+1. `free5gc/config/udrcfg.yaml` has `dbConnectorType: trust-anchor` (this is the default in this fork;
+   `trust-anchor-sdk` means the same). Keep `trustAnchor.addr`; the other `trustAnchor` lines are optional.
 2. Build: `cd free5gc && make udr`.
 3. Start the core as usual (`./run.sh`), or UDR alone: `./bin/udr -c ./config/udrcfg.yaml`.
 4. In the UDR log, look for:
@@ -57,9 +57,8 @@ UDR alone still needs NRF to register; NRF needs MongoDB (`config/nrfcfg.yaml`).
 ## Test UDR by hand (without the whole core)
 
 1. Start NRF with a copy of `config/nrfcfg.yaml` that sets `oauth: false` (otherwise every call needs a token).
-2. Start UDR in `trust-anchor-sdk` mode. Wait for `Server started` in its log.
-3. The subscriber must exist in the TA (owner + data + phonebook entry). Until phase 6, there is no tool
-   for this in the repo; see LOG.md "Phase 5 against the real TA" for how it was done.
+2. Start UDR (`dbConnectorType: trust-anchor`). Wait for `Server started` in its log.
+3. The subscriber must exist in the TA: create it with the webconsole (section below).
 4. Call UDR, for example:
    ```sh
    B=http://127.0.0.4:8000/nudr-dr/v2/subscription-data
@@ -75,7 +74,8 @@ UDR alone still needs NRF to register; NRF needs MongoDB (`config/nrfcfg.yaml`).
 4. Create a subscriber in the UI (or `POST /api/subscriber/...` with the login token in header `Token`).
    Log: `[TA] created subscriber <SUPI> as owner <N>`.
 
-## Switch back
+## MongoDB mode
 
-Set `dbConnectorType: trust-anchor` again and rebuild. Data written by the new connector uses
-the envelope format, which the old connector cannot read (see [decisions.md](decisions.md), D4).
+`dbConnectorType: mongodb` exists in the code, but the MongoDB connect in UDR is commented out in this
+fork (`pkg/service/init.go`, `[MONGO REMOVED]`), so it does not work without code changes.
+The first TA connector (`internal/database/tadb`) was removed in phase 7.

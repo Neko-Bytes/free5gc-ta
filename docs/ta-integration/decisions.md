@@ -78,3 +78,8 @@ changed, so a retry starts from the same state.
 **D20. Webconsole connects to the TA in the background.** Why: the UI (users, tenants, charging)
 must work while the TA starts. Subscriber changes answer 503 until the TA is connected.
 UDR is different (D11): without the TA it cannot answer anything, so it waits before NRF.
+
+**D21. `trust-anchor` is the name of the tasdk connector; `trust-anchor-sdk` is an alias.**
+Why: with the first connector gone, two names for "TA" would only confuse. Using the old name
+means existing config files (and `config/udrcfg.yaml`) keep working unchanged. The alias keeps
+configs from phases 5-6 working. Not done: reject `trust-anchor-sdk`.

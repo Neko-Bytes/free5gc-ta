@@ -103,7 +103,9 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
       (known so far: PCF and CHF read flow rules, QoS flows, charging data from MongoDB directly)
 
 ### Phase 7: clean-up and end-to-end
-- [ ] Delete old `ta/`, `ta-pb/`, `tadb/` in UDR and webconsole, and the old config value
+- [x] Delete old `ta/`, `ta-pb/`, `tadb/` in UDR and webconsole (webconsole: phase 6; UDR: phase 7)
+- [x] `dbConnectorType: trust-anchor` now selects the tasdk connector; `trust-anchor-sdk` stays as an
+      alias (decisions D21). Smoke test with the unchanged `config/udrcfg.yaml` against the real TA
 - [ ] Integration tests seed subscribers through `provision`
 - [ ] `./test.sh TestRegistration` passes with UDR on TA
 

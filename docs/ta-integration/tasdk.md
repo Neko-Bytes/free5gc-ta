@@ -9,7 +9,6 @@ Read the packages from the bottom up, in this order.
 - **Made by:** `tasdk/pb/gen.sh` from `trust-anchor/trust-anchor-client/protos/trust_anchor.proto`.
 - **`pb/SOURCE`** records the TA commit and tool versions it was made from.
 - **Rule:** never edit `*.pb.go`. When the TA team changes the proto, run `gen.sh`, then the tests.
-- UDR's old `internal/ta` package uses these stubs too (see [udr.md](udr.md) for why).
 
 ## taconn — one connection to the TA
 
