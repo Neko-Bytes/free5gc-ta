@@ -15,6 +15,7 @@ import (
 	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/nrf/NFManagement"
 	udr_context "github.com/free5gc/udr/internal/context"
+	"github.com/free5gc/udr/internal/database/tasdkdb"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/sbi"
 	"github.com/free5gc/udr/internal/sbi/consumer"
@@ -186,7 +187,38 @@ func (a *UdrApp) deregisterFromNrf() {
 	logger.InitLog.Infof("Deregister from NRF successfully")
 }
 
+// connectTrustAnchorSDK connects the trust-anchor-sdk connector BEFORE UDR registers at
+// NRF: otherwise UDM could find UDR and send requests that can only fail. It keeps
+// retrying until it works or UDR is stopped. Other connector types: nothing to do.
+// It returns false if UDR must not start.
+func (a *UdrApp) connectTrustAnchorSDK() bool {
+	c, ok := a.processor.DbConnector.(*tasdkdb.Connector)
+	if !ok {
+		return true
+	}
+	tc := a.cfg.Configuration.TrustAnchor // not nil: checked by Configuration.validate
+	logger.InitLog.Infof("[tasdk] connecting to trust anchor at %s", tc.Addr)
+	err := c.Connect(a.ctx, tasdkdb.Config{
+		Addr:              tc.Addr,
+		OwnerID:           tc.OwnerID,
+		CallTimeout:       tc.CallTimeout,
+		PhonebookCacheTTL: tc.PhonebookCacheTTL,
+	}, func(attempt int, err error) {
+		logger.InitLog.Warnf("[tasdk] trust anchor not reachable yet (attempt %d): %v", attempt, err)
+	})
+	if err != nil {
+		logger.InitLog.Errorf("[tasdk] UDR does not start: %v", err)
+		return false
+	}
+	logger.InitLog.Infof("[tasdk] connected to trust anchor %s", c.TaID())
+	return true
+}
+
 func (a *UdrApp) Start() {
+	if !a.connectTrustAnchorSDK() {
+		return
+	}
+
 	err := a.registerToNrf(a.ctx)
 	if err != nil {
 		logger.InitLog.Errorf("register to NRF failed: %v", err)
@@ -207,22 +239,25 @@ func (a *UdrApp) Start() {
 	// [MONGO REMOVED] 	return
 	// [MONGO REMOVED] }
 
-	// Connect to Trust Anchor
+	// Connect to Trust Anchor (old "trust-anchor" connector only; "trust-anchor-sdk"
+	// connected in connectTrustAnchorSDK above)
 	taAddr := "localhost:9000" // default
 	if config.Configuration.TrustAnchor != nil && config.Configuration.TrustAnchor.Addr != "" {
 		taAddr = config.Configuration.TrustAnchor.Addr
 	}
-	if err := ta.TaInit(taAddr); err != nil {
-		logger.InitLog.Errorf("Trust Anchor initialisation failed: %v. Starting background reconnection...", err)
-		go func() {
-			for {
-				time.Sleep(3 * time.Second)
-				if err := ta.TaInit(taAddr); err == nil {
-					logger.InitLog.Infof("Trust Anchor reconnected successfully in background!")
-					break
+	if config.Configuration.DbConnectorType == "trust-anchor" {
+		if err := ta.TaInit(taAddr); err != nil {
+			logger.InitLog.Errorf("Trust Anchor initialisation failed: %v. Starting background reconnection...", err)
+			go func() {
+				for {
+					time.Sleep(3 * time.Second)
+					if err := ta.TaInit(taAddr); err == nil {
+						logger.InitLog.Infof("Trust Anchor reconnected successfully in background!")
+						break
+					}
 				}
-			}
-		}()
+			}()
+		}
 	}
 
 	// Graceful deregister when panic
@@ -265,6 +300,11 @@ func (a *UdrApp) terminateProcedure() {
 	// Close Trust Anchor connection
 	if err := ta.TaClose(); err != nil {
 		logger.MainLog.Errorf("Failed to close Trust Anchor client: %v", err)
+	}
+	if c, ok := a.processor.DbConnector.(*tasdkdb.Connector); ok {
+		if err := c.Close(); err != nil {
+			logger.MainLog.Errorf("Failed to close Trust Anchor (tasdk) connection: %v", err)
+		}
 	}
 }
 

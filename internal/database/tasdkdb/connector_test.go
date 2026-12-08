@@ -1,0 +1,312 @@
+package tasdkdb
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync"
+	"testing"
+
+	"go.mongodb.org/mongo-driver/bson"
+
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/directory"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/schema"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/tastore"
+	"github.com/free5gc/openapi/models"
+)
+
+const (
+	authColl   = "subscriptionData.authenticationData.authenticationSubscription"
+	amDataColl = "subscriptionData.provisionedData.amData"
+	smDataColl = "subscriptionData.provisionedData.smData"
+	smfRegColl = "subscriptionData.contextData.smfRegistrations"
+	identColl  = "subscriptionData.identityData"
+	inflColl   = "applicationData.influenceData"
+
+	ue        = "imsi-208930000000001"
+	ueOwner   = uint64(7)
+	coreOwner = uint64(1)
+)
+
+// newTestConnector returns a connected Connector on an in-memory TA with one
+// subscriber (ue -> owner 7) in the phonebook.
+func newTestConnector(t *testing.T) (*Connector, *tastore.MemBackend) {
+	t.Helper()
+	b := tastore.NewMemBackend()
+	store := tastore.New(b)
+	// Cache off, so a simulated TA failure is seen on every call.
+	dir := directory.New(store, coreOwner, directory.Options{CacheTTL: -1})
+	if err := dir.Register(context.Background(), ue, directory.Entry{OwnerID: ueOwner}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	c := New()
+	c.b.Store(&backend{store: store, dir: dir, coreOwner: coreOwner})
+	return c, b
+}
+
+func ueLoc(cat byte, key string) taconn.Location {
+	return taconn.Location{Owner: ueOwner, Category: cat, Key: key}
+}
+
+func wantProblem(t *testing.T, pd *models.ProblemDetails, status int32, cause string) {
+	t.Helper()
+	if pd == nil {
+		t.Fatalf("no ProblemDetails, want %d %s", status, cause)
+	}
+	if pd.Status != status || pd.Cause != cause {
+		t.Fatalf("ProblemDetails = %d %s (%s), want %d %s", pd.Status, pd.Cause, pd.Detail, status, cause)
+	}
+}
+
+func TestNotConnectedIs500(t *testing.T) {
+	c := New()
+	_, pd := c.GetDataFromDB(authColl, bson.M{"ueId": ue})
+	wantProblem(t, pd, http.StatusInternalServerError, "SYSTEM_FAILURE")
+	if _, err := c.GetManyFromDB(smDataColl, bson.M{"ueId": ue, "servingPlmnId": "20893"}); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("GetManyFromDB error = %v, want ErrNotConnected", err)
+	}
+}
+
+// Data provisioned by today's webconsole (raw JSON, no envelope) must be readable.
+func TestGetLegacyAuthSubscription(t *testing.T) {
+	c, b := newTestConnector(t)
+	b.SetRaw(ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"authenticationMethod":"5G_AKA","sequenceNumber":{"sqn":"000000000023"}}`))
+
+	got, pd := c.GetDataFromDB(authColl, bson.M{"ueId": ue})
+	if pd != nil {
+		t.Fatalf("GetDataFromDB: %+v", pd)
+	}
+	if got["authenticationMethod"] != "5G_AKA" {
+		t.Errorf("record = %v", got)
+	}
+}
+
+func TestGetUnknownUserIs404UserNotFound(t *testing.T) {
+	c, _ := newTestConnector(t)
+	_, pd := c.GetDataFromDB(authColl, bson.M{"ueId": "imsi-unknown"})
+	wantProblem(t, pd, http.StatusNotFound, "USER_NOT_FOUND")
+}
+
+func TestGetMissingDataIs404DataNotFound(t *testing.T) {
+	c, _ := newTestConnector(t)
+	_, pd := c.GetDataFromDB(authColl, bson.M{"ueId": ue})
+	wantProblem(t, pd, http.StatusNotFound, "DATA_NOT_FOUND")
+}
+
+func TestTAUnavailableIs500NotNotFound(t *testing.T) {
+	c, b := newTestConnector(t)
+	b.SetErr(fmt.Errorf("simulated: %w", taconn.ErrUnavailable))
+	_, pd := c.GetDataFromDB(authColl, bson.M{"ueId": ue})
+	wantProblem(t, pd, http.StatusInternalServerError, "SYSTEM_FAILURE")
+}
+
+func TestUnknownCollectionIs500(t *testing.T) {
+	c, _ := newTestConnector(t)
+	_, pd := c.GetDataFromDB("subscriptionData.somethingNew", bson.M{"ueId": ue})
+	wantProblem(t, pd, http.StatusInternalServerError, "SYSTEM_FAILURE")
+}
+
+func TestPutReportsExistedAndMergesLikeMongo(t *testing.T) {
+	c, _ := newTestConnector(t)
+	filter := bson.M{"ueId": ue, "servingPlmnId": "20893"}
+
+	existed, err := c.PutDataToDB(amDataColl, filter, map[string]interface{}{"a": 1, "b": 1})
+	if err != nil || existed {
+		t.Fatalf("first Put = (%v, %v), want (false, nil)", existed, err)
+	}
+	existed, err = c.PutDataToDB(amDataColl, filter, map[string]interface{}{"b": 2})
+	if err != nil || !existed {
+		t.Fatalf("second Put = (%v, %v), want (true, nil)", existed, err)
+	}
+	got, pd := c.GetDataFromDB(amDataColl, filter)
+	if pd != nil {
+		t.Fatalf("Get: %+v", pd)
+	}
+	// Like MongoDB's $set: "a" is kept, "b" is replaced.
+	if got["a"] != float64(1) || got["b"] != float64(2) {
+		t.Errorf("record = %v, want a=1 b=2", got)
+	}
+}
+
+func TestPutUnknownUserCreatesNoOwner(t *testing.T) {
+	c, b := newTestConnector(t)
+	writes := b.Writes()
+	_, err := c.PutDataToDB(amDataColl, bson.M{"ueId": "imsi-new", "servingPlmnId": "20893"}, map[string]interface{}{"a": 1})
+	if !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("Put error = %v, want ErrUserNotFound", err)
+	}
+	if b.Writes() != writes {
+		t.Errorf("Put for an unknown user wrote to the TA")
+	}
+}
+
+func TestPatchSQN(t *testing.T) {
+	c, b := newTestConnector(t)
+	b.SetRaw(ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"sequenceNumber":{"sqn":"000000000001"},"k":"x"}`))
+
+	orig, updated, err := c.PatchDataToDBAndNotify(authColl, ue, []models.PatchItem{
+		{Op: models.PatchOperation_REPLACE, Path: "/sequenceNumber/sqn", Value: "000000000002"},
+	}, bson.M{"ueId": ue})
+	if err != nil {
+		t.Fatalf("Patch: %v", err)
+	}
+	if orig["sequenceNumber"].(map[string]interface{})["sqn"] != "000000000001" {
+		t.Errorf("orig = %v", orig)
+	}
+	if updated["sequenceNumber"].(map[string]interface{})["sqn"] != "000000000002" || updated["k"] != "x" {
+		t.Errorf("new = %v", updated)
+	}
+}
+
+func TestPatchMissingRecordFailsAndWritesNothing(t *testing.T) {
+	c, b := newTestConnector(t)
+	writes := b.Writes()
+	_, _, err := c.PatchDataToDBAndNotify(authColl, ue, []models.PatchItem{
+		{Op: models.PatchOperation_REPLACE, Path: "/x", Value: 1},
+	}, bson.M{"ueId": ue})
+	if !errors.Is(err, tastore.ErrNotFound) {
+		t.Fatalf("Patch error = %v, want tastore.ErrNotFound", err)
+	}
+	if b.Writes() != writes {
+		t.Errorf("failed Patch wrote to the TA")
+	}
+}
+
+func TestPatchInvalidPathFailsAndWritesNothing(t *testing.T) {
+	c, b := newTestConnector(t)
+	b.SetRaw(ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"k":"x"}`))
+	writes := b.Writes()
+	// RFC 6902: "replace" on a path that does not exist is an error (the old tadb created it).
+	_, _, err := c.PatchDataToDBAndNotify(authColl, ue, []models.PatchItem{
+		{Op: models.PatchOperation_REPLACE, Path: "/missing/field", Value: 1},
+	}, bson.M{"ueId": ue})
+	if err == nil {
+		t.Fatalf("Patch on a missing path: no error")
+	}
+	if b.Writes() != writes {
+		t.Errorf("failed Patch wrote to the TA")
+	}
+}
+
+func TestGetManySmDataFiltersLikeMongo(t *testing.T) {
+	c, b := newTestConnector(t)
+	b.SetRaw(ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"k":"x"}`)) // must never show up
+	b.SetRaw(ueLoc(schema.CatSubscriptionData, "smData_20893"),
+		[]byte(`{"singleNssai":{"sst":1,"sd":"010203"},"dnnConfigurations":{"internet":{}}}`))
+	b.SetRaw(ueLoc(schema.CatSubscriptionData, "smData_99999"), []byte(`{"singleNssai":{"sst":1}}`))
+
+	filter := bson.M{
+		"ueId": ue, "servingPlmnId": "20893",
+		"singleNssai.sst":            int32(1),
+		"dnnConfigurations.internet": bson.M{"$exists": true},
+	}
+	got, err := c.GetManyFromDB(smDataColl, filter)
+	if err != nil {
+		t.Fatalf("GetManyFromDB: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d records, want 1: %v", len(got), got)
+	}
+
+	filter["singleNssai.sst"] = int32(2)
+	if got, _ := c.GetManyFromDB(smDataColl, filter); len(got) != 0 {
+		t.Errorf("sst 2: got %v, want none", got)
+	}
+}
+
+func TestGetManyUnknownUserIsEmptyList(t *testing.T) {
+	c, _ := newTestConnector(t)
+	got, err := c.GetManyFromDB(smDataColl, bson.M{"ueId": "imsi-unknown", "servingPlmnId": "20893"})
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("GetManyFromDB = (%v, %v), want empty non-nil list", got, err)
+	}
+}
+
+func TestSmfRegistrationsListOnlyItsOwnRecords(t *testing.T) {
+	c, b := newTestConnector(t)
+	b.SetRaw(ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"k":"x"}`))
+	for _, id := range []int32{1, 2} {
+		filter := bson.M{"ueId": ue, "pduSessionId": id}
+		if _, err := c.PutDataToDB(smfRegColl, filter, map[string]interface{}{"pduSessionId": id}); err != nil {
+			t.Fatalf("Put %d: %v", id, err)
+		}
+	}
+	got, err := c.GetManyFromDB(smfRegColl, bson.M{"ueId": ue})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("GetManyFromDB = (%v, %v), want 2 registrations", got, err)
+	}
+	if got[0]["pduSessionId"] != float64(1) || got[1]["pduSessionId"] != float64(2) {
+		t.Errorf("order/content = %v", got)
+	}
+}
+
+func TestInfluenceDataAndFilter(t *testing.T) {
+	c, _ := newTestConnector(t)
+	for _, id := range []string{"inf-1", "inf-2"} {
+		data := map[string]interface{}{"influenceId": id, "dnn": "internet"}
+		if _, err := c.PutDataToDB(inflColl, bson.M{"influenceId": id}, data); err != nil {
+			t.Fatalf("Put %s: %v", id, err)
+		}
+	}
+	// Shape as built in sbi/api_datarepository.go:1165-1204.
+	got, err := c.GetManyFromDB(inflColl, bson.M{"$and": []bson.M{
+		{"influenceId": bson.M{"$in": []string{"inf-2"}}},
+		{"dnn": bson.M{"$in": []string{"internet"}}},
+	}})
+	if err != nil || len(got) != 1 || got[0]["influenceId"] != "inf-2" {
+		t.Fatalf("GetManyFromDB = (%v, %v), want only inf-2", got, err)
+	}
+}
+
+func TestDeleteThenGetIs404(t *testing.T) {
+	c, _ := newTestConnector(t)
+	filter := bson.M{"ueId": ue, "servingPlmnId": "20893"}
+	if _, err := c.PutDataToDB(amDataColl, filter, map[string]interface{}{"a": 1}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	c.DeleteDataFromDB(amDataColl, filter)
+	_, pd := c.GetDataFromDB(amDataColl, filter)
+	wantProblem(t, pd, http.StatusNotFound, "DATA_NOT_FOUND")
+}
+
+func TestIdentityDataUsesUeIdFromOrFilter(t *testing.T) {
+	c, b := newTestConnector(t)
+	b.SetRaw(ueLoc(schema.CatSubscriptionData, "identityData"), []byte(`{"supiList":["`+ue+`"]}`))
+	// Shape as in processor/query_identity_data_by_supi_or_gpsi_document.go:25-30.
+	_, pd := c.GetDataFromDB(identColl, bson.M{"$or": []bson.M{{"gpsi": ue}, {"ueId": ue}}})
+	if pd != nil {
+		t.Fatalf("GetDataFromDB: %+v", pd)
+	}
+}
+
+func TestDeleteOwnerIsNotSupported(t *testing.T) {
+	c, _ := newTestConnector(t)
+	if err := c.DeleteOwnerFromDB(ue); !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("DeleteOwnerFromDB error = %v, want ErrNotSupported", err)
+	}
+}
+
+// Twenty parallel PUTs, each adding its own field to the same record. Without the
+// per-key lock in tastore.Update some fields would be lost (read-modify-write race).
+func TestParallelPutsDoNotLoseFields(t *testing.T) {
+	c, _ := newTestConnector(t)
+	filter := bson.M{"ueId": ue, "servingPlmnId": "20893"}
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Go(func() {
+			if _, err := c.PutDataToDB(amDataColl, filter, map[string]interface{}{fmt.Sprintf("f%d", i): i}); err != nil {
+				t.Errorf("Put %d: %v", i, err)
+			}
+		})
+	}
+	wg.Wait()
+	got, pd := c.GetDataFromDB(amDataColl, filter)
+	if pd != nil {
+		t.Fatalf("Get: %+v", pd)
+	}
+	if len(got) != 20 {
+		t.Errorf("record has %d fields, want 20: updates were lost", len(got))
+	}
+}

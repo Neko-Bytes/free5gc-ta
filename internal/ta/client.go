@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
+	pb "github.com/Neko-Bytes/free5gc-ta/tasdk/pb"
 	"github.com/free5gc/udr/internal/logger"
-	pb "github.com/free5gc/udr/internal/ta-pb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"

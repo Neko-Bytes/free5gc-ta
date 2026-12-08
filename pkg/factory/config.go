@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/asaskevich/govalidator"
 	"github.com/google/uuid"
@@ -70,7 +71,7 @@ type Configuration struct {
 	NfInstanceId    string             `yaml:"nfInstanceId,omitempty" valid:"optional,uuidv4"`
 	Sbi             *Sbi               `yaml:"sbi" valid:"required"`
 	Metrics         *Metrics           `yaml:"metrics,omitempty" valid:"optional"`
-	DbConnectorType DbType             `yaml:"dbConnectorType" valid:"required,in(mongodb|trust-anchor)"`
+	DbConnectorType DbType             `yaml:"dbConnectorType" valid:"required,in(mongodb|trust-anchor|trust-anchor-sdk)"`
 	Mongodb         *Mongodb           `yaml:"mongodb" valid:"optional"`
 	TrustAnchor     *TrustAnchorConfig `yaml:"trustAnchor" valid:"optional"`
 	NrfUri          string             `yaml:"nrfUri" valid:"url,required"`
@@ -78,9 +79,19 @@ type Configuration struct {
 }
 
 type TrustAnchorConfig struct {
+	// Addr is the TA's gRPC address, e.g. "127.0.0.1:9000" or "trust-anchor:9000".
 	Addr string `yaml:"addr"`
-}
+	// The fields below are used only by dbConnectorType "trust-anchor-sdk".
 
+	// OwnerID is the owner UDR acts as on the TA's legacy listener (TA config admin-owner-id).
+	// 0 means 1.
+	OwnerID uint64 `yaml:"ownerId,omitempty"`
+	// CallTimeout limits each TA call, e.g. "2s". 0 means the tasdk default.
+	CallTimeout time.Duration `yaml:"callTimeout,omitempty"`
+	// PhonebookCacheTTL: how long a ueId -> owner mapping is cached, e.g. "30s".
+	// 0 means the tasdk default; a negative value turns the cache off.
+	PhonebookCacheTTL time.Duration `yaml:"phonebookCacheTtl,omitempty"`
+}
 
 type Logger struct {
 	Enable       bool   `yaml:"enable" valid:"type(bool)"`
@@ -108,6 +119,16 @@ func (c *Configuration) validate() (bool, error) {
 				"please provide at least another port for the metrics", c.Sbi.BindingIPv4, c.Sbi.Port)
 			errs = append(errs, err)
 			return false, error(errs)
+		}
+	}
+
+	if c.DbConnectorType == "trust-anchor-sdk" {
+		// No default address: in a container "localhost" would be the UDR itself.
+		if c.TrustAnchor == nil || c.TrustAnchor.Addr == "" {
+			return false, fmt.Errorf("dbConnectorType trust-anchor-sdk needs configuration.trustAnchor.addr")
+		}
+		if c.TrustAnchor.CallTimeout < 0 {
+			return false, fmt.Errorf("configuration.trustAnchor.callTimeout must not be negative")
 		}
 	}
 

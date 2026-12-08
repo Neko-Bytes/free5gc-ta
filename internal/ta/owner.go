@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	pb "github.com/Neko-Bytes/free5gc-ta/tasdk/pb"
 	"github.com/free5gc/udr/internal/logger"
-	pb "github.com/free5gc/udr/internal/ta-pb"
 )
 
 // TaGetOwnerID resolves the OwnerID for a given subscriber ueId (IMSI/SUPI).

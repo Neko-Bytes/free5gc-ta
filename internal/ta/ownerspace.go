@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	pb "github.com/free5gc/udr/internal/ta-pb"
+	pb "github.com/Neko-Bytes/free5gc-ta/tasdk/pb"
 )
 
 // TaWrite writes a JSON-serializable value to a specific owner, category, and key in Trust Anchor
