@@ -17,6 +17,10 @@ configuration:
     url: mongodb://localhost:27017 # URL of MongoDB
   trustAnchor:
     addr: 127.0.0.1:9000
+    # Used only by dbConnectorType: trust-anchor-sdk (tasdk, see docs/ta-integration/PLAN.md phase 5):
+    # ownerId: 1               # owner on the TA's legacy listener (TA admin-owner-id); default 1
+    # callTimeout: 2s          # limit per TA call; default 2s
+    # phonebookCacheTtl: 30s   # ueId -> owner cache; default 30s, negative = off
   nrfUri: http://127.0.0.10:8000 # a valid URI of NRF
   nrfCertPem: cert/nrf.pem # NRF Certificate
 

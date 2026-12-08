@@ -28,7 +28,7 @@
 [submodule "NFs/udr"]
     path = NFs/udr
     url = git@github-free5gc:Neko-Bytes/free5gc-ta.git
-    branch = submodule-udr
+	branch = submodule-udr-ta-sdk
 [submodule "upf"]
 	path = NFs/upf
 	url = https://github.com/free5gc/go-upf.git
