@@ -1,0 +1,224 @@
+package WebUI
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/directory"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/provision"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/schema"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/tastore"
+	"github.com/free5gc/openapi/models"
+)
+
+const (
+	testSupi = "imsi-208930000000001"
+	testPlmn = "20893"
+)
+
+// fakeOwners hands out owner IDs like the TA's AddOwner.
+type fakeOwners struct {
+	mu   sync.Mutex
+	next uint64
+}
+
+func (f *fakeOwners) AddOwner(context.Context) (uint64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.next++
+	return 100 + f.next, nil
+}
+
+// useTestTA connects the handlers to an in-memory TA for one test.
+func useTestTA(t *testing.T) (*tastore.MemBackend, *tastore.Store) {
+	t.Helper()
+	mem := tastore.NewMemBackend()
+	store := tastore.New(mem)
+	dir := directory.New(store, 1, directory.Options{CacheTTL: -1})
+	SetTrustAnchor(provision.New(&fakeOwners{}, store, dir, provision.Options{}))
+	t.Cleanup(func() { SetTrustAnchor(nil) })
+	return mem, store
+}
+
+func sampleSubs() *SubsData {
+	slice := func(sd string) models.SessionManagementSubscriptionData {
+		return models.SessionManagementSubscriptionData{
+			SingleNssai: &models.Snssai{Sst: 1, Sd: sd},
+			DnnConfigurations: map[string]models.DnnConfiguration{
+				"internet": {PduSessionTypes: &models.PduSessionTypes{DefaultSessionType: models.PduSessionType_IPV4}},
+			},
+		}
+	}
+	return &SubsData{
+		WebAuthenticationSubscription: WebAuthenticationSubscription{
+			AuthenticationMethod: models.AuthMethod__5_G_AKA,
+			PermanentKey:         &PermanentKey{PermanentKeyValue: "8baf473f2f8fd09487cccbd7097c6862"},
+			Opc:                  &Opc{OpcValue: "8e27b6af0e692e750f32667a3b14605d"},
+			SequenceNumber:       "000000000023",
+		},
+		AccessAndMobilitySubscriptionData: models.AccessAndMobilitySubscriptionData{
+			Gpsis: []string{"msisdn-0900000000"},
+		},
+		SessionManagementSubscriptionData: []models.SessionManagementSubscriptionData{slice("010203"), slice("112233")},
+		SmPolicyData: models.SmPolicyData{SmPolicySnssaiData: map[string]models.SmPolicySnssaiData{
+			"01010203": {SmPolicyDnnData: map[string]models.SmPolicyDnnData{"internet.x": {Dnn: "internet.x"}}},
+		}},
+		FlowRules: []FlowRule{{Filter: "1.1.1.1/32", Precedence: 128, Snssai: "01010203", Dnn: "internet", QosRef: 1}},
+	}
+}
+
+func TestTaSaveAndGetRoundTrip(t *testing.T) {
+	_, store := useTestTA(t)
+	ctx := context.Background()
+	in := sampleSubs()
+
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, in, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := in.SmPolicyData.SmPolicySnssaiData["01010203"].SmPolicyDnnData["internet.x"]; !ok {
+		t.Fatal("TaSaveSubscriber changed the caller's data (DNN escaping must work on a copy)")
+	}
+
+	out, err := TaGetSubscriber(ctx, testSupi, testPlmn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.WebAuthenticationSubscription.Opc == nil || out.WebAuthenticationSubscription.Opc.OpcValue != in.WebAuthenticationSubscription.Opc.OpcValue {
+		t.Errorf("webAuth not restored: %+v", out.WebAuthenticationSubscription)
+	}
+	if len(out.SessionManagementSubscriptionData) != 2 {
+		t.Errorf("got %d slices, want 2 (the old code kept only the first)", len(out.SessionManagementSubscriptionData))
+	}
+	if _, ok := out.SmPolicyData.SmPolicySnssaiData["01010203"].SmPolicyDnnData["internet.x"]; !ok {
+		t.Errorf("DNN key not unescaped for the UI: %+v", out.SmPolicyData)
+	}
+	if len(out.FlowRules) != 1 || out.FlowRules[0].Filter != "1.1.1.1/32" {
+		t.Errorf("flow rules = %+v", out.FlowRules)
+	}
+	if out.QosFlows == nil || out.ChargingDatas == nil {
+		t.Error("empty lists must be [] for the frontend, not null")
+	}
+
+	// In the TA the DNN is escaped, as in MongoDB and as the UDR expects.
+	s, err := ownerOf(ctx, testSupi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := store.Get(ctx, tastore.Key{Owner: s, Category: schema.CatPolicyData, Name: "smPolicy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"internet_x"`) {
+		t.Errorf("stored smPolicy = %s, want the escaped DNN key internet_x", raw)
+	}
+}
+
+func TestTaPutRemovesDroppedSlice(t *testing.T) {
+	useTestTA(t)
+	ctx := context.Background()
+	in := sampleSubs()
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, in, true); err != nil {
+		t.Fatal(err)
+	}
+	in.SessionManagementSubscriptionData = in.SessionManagementSubscriptionData[:1]
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, in, false); err != nil {
+		t.Fatal(err)
+	}
+	out, err := TaGetSubscriber(ctx, testSupi, testPlmn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.SessionManagementSubscriptionData) != 1 {
+		t.Fatalf("got %d slices after PUT with 1, want 1", len(out.SessionManagementSubscriptionData))
+	}
+}
+
+func TestTaListAndDelete(t *testing.T) {
+	useTestTA(t)
+	ctx := context.Background()
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true); err != nil {
+		t.Fatal(err)
+	}
+	list, err := TaListAllSubscribersIE(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = (%+v, %v)", list, err)
+	}
+	if want := (SubsListIE{PlmnID: testPlmn, UeId: testSupi, Gpsi: "msisdn-0900000000"}); list[0] != want {
+		t.Errorf("list[0] = %+v, want %+v", list[0], want)
+	}
+
+	if err := TaDeleteSubscriber(ctx, testSupi); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaGetSubscriber(ctx, testSupi, testPlmn); !errors.Is(err, provision.ErrNotFound) {
+		t.Fatalf("Get after delete: error = %v, want ErrNotFound", err)
+	}
+	if err := TaDeleteSubscriber(ctx, testSupi); err != nil {
+		t.Errorf("deleting a subscriber that is not in the TA must not fail: %v", err)
+	}
+}
+
+func TestTaErrorStatus(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	status := func(err error) int {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		return taErrorResponse(c, testSupi, err)
+	}
+
+	// Not connected: 503.
+	SetTrustAnchor(nil)
+	err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true)
+	if got := status(err); got != http.StatusServiceUnavailable {
+		t.Errorf("not connected: status %d, want 503 (err %v)", got, err)
+	}
+
+	mem, _ := useTestTA(t)
+	// Created twice: 409.
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true); err != nil {
+		t.Fatal(err)
+	}
+	err = TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true)
+	if got := status(err); got != http.StatusConflict {
+		t.Errorf("duplicate: status %d, want 409 (err %v)", got, err)
+	}
+
+	// Bad input: 400, and no panic without permanentKey.
+	bad := sampleSubs()
+	bad.WebAuthenticationSubscription.PermanentKey = nil
+	err = TaSaveSubscriber(ctx, "imsi-2", testPlmn, bad, true)
+	if got := status(err); got != http.StatusBadRequest {
+		t.Errorf("no permanentKey: status %d, want 400 (err %v)", got, err)
+	}
+	noSlice := sampleSubs()
+	noSlice.SessionManagementSubscriptionData[0].SingleNssai = nil
+	err = TaSaveSubscriber(ctx, "imsi-3", testPlmn, noSlice, true)
+	if got := status(err); got != http.StatusBadRequest {
+		t.Errorf("no singleNssai: status %d, want 400 (err %v)", got, err)
+	}
+
+	// TA failure: 500.
+	mem.SetErr(taconn.ErrUnavailable)
+	err = TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), false)
+	if got := status(err); got != http.StatusInternalServerError {
+		t.Errorf("TA down: status %d, want 500 (err %v)", got, err)
+	}
+}
+
+// ownerOf returns the TA owner of a subscriber.
+func ownerOf(ctx context.Context, supi string) (uint64, error) {
+	p, err := trustAnchor()
+	if err != nil {
+		return 0, err
+	}
+	s, err := p.Lookup(ctx, supi)
+	return s.Owner, err
+}

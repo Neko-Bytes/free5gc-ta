@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
 	"github.com/gin-contrib/cors"
 	"github.com/sirupsen/logrus"
 
@@ -19,7 +20,6 @@ import (
 	"github.com/free5gc/webconsole/backend/billing"
 	"github.com/free5gc/webconsole/backend/factory"
 	"github.com/free5gc/webconsole/backend/logger"
-	"github.com/free5gc/webconsole/backend/ta"
 	"github.com/free5gc/webconsole/backend/webui_context"
 )
 
@@ -36,6 +36,11 @@ type WebuiApp struct {
 	wg            *sync.WaitGroup
 	server        *http.Server
 	billingServer *billing.BillingDomain
+
+	// Trust anchor connection (trust_anchor.go).
+	taCancel context.CancelFunc
+	taDone   chan struct{}
+	taConn   *taconn.Conn
 }
 
 func NewApp(cfg *factory.Config) (*WebuiApp, error) {
@@ -102,23 +107,8 @@ func (a *WebuiApp) Start(tlsKeyLogPath string) {
 		return
 	}
 
-	// Connect to Trust Anchor
-	taAddr := "127.0.0.1:9000"
-	if factory.WebuiConfig.Configuration.TrustAnchor != nil && factory.WebuiConfig.Configuration.TrustAnchor.Addr != "" {
-		taAddr = factory.WebuiConfig.Configuration.TrustAnchor.Addr
-	}
-	if err := ta.TaInit(taAddr); err != nil {
-		logger.InitLog.Errorf("Trust Anchor initialization failed: %v. Starting background reconnection...", err)
-		go func() {
-			for {
-				time.Sleep(3 * time.Second)
-				if err := ta.TaInit(taAddr); err == nil {
-					logger.InitLog.Infof("Trust Anchor reconnected successfully in background!")
-					break
-				}
-			}
-		}()
-	}
+	// Connect to the trust anchor in the background (trust_anchor.go).
+	a.startTrustAnchor()
 
 	logger.InitLog.Infoln("Server started")
 
@@ -211,6 +201,8 @@ func (a *WebuiApp) Terminate() {
 	if a.billingServer != nil {
 		a.billingServer.Stop()
 	}
+
+	a.stopTrustAnchor()
 
 	if a.server != nil {
 		logger.MainLog.Infoln("stopping HTTP server")
