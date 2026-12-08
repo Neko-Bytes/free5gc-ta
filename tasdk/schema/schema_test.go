@@ -216,3 +216,32 @@ func TestSubscriberCategories(t *testing.T) {
 		t.Fatalf("SubscriberCategories = %v, want %v", got, want)
 	}
 }
+
+func TestParamOf(t *testing.T) {
+	am, _ := Lookup("subscriptionData.provisionedData.amData")
+	tests := []struct {
+		key    string
+		want   string
+		wantOK bool
+	}{
+		{"amData_20893", "20893", true},
+		{"amData_", "", false},
+		{"smData_20893", "", false},
+		{"amData_20893/x", "", false},
+	}
+	for _, tt := range tests {
+		if got, ok := am.ParamOf(tt.key); got != tt.want || ok != tt.wantOK {
+			t.Errorf("ParamOf(%q) = (%q, %v), want (%q, %v)", tt.key, got, ok, tt.want, tt.wantOK)
+		}
+	}
+	if p, ok := am.ParamPrefix(); p != "amData_" || !ok {
+		t.Errorf("ParamPrefix = (%q, %v)", p, ok)
+	}
+	auth, _ := Lookup("subscriptionData.authenticationData.authenticationSubscription")
+	if _, ok := auth.ParamOf("auth"); ok {
+		t.Error("a fixed key has no parameter")
+	}
+	if _, ok := auth.ParamPrefix(); ok {
+		t.Error("a fixed key has no parameter prefix")
+	}
+}

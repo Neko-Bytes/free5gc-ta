@@ -70,3 +70,11 @@ input must not cost one.
 **D18. Keep `tasdk` separate from TANDEM's `taclient` (for now).** Why: we have no read access to
 `sdr/free5gc-ta` (2026-12-08), and the user chose to continue. Their documented design is kept in
 mind: phonebook value = owner ID + home DID, deletes write empty values, data in categories 3/4.
+
+**D19. Webconsole: TA first, then MongoDB; a TA error stops the request.** Why: before, TA errors
+were only logged and the UI said "created". Now the user sees the error, and MongoDB is not
+changed, so a retry starts from the same state.
+
+**D20. Webconsole connects to the TA in the background.** Why: the UI (users, tenants, charging)
+must work while the TA starts. Subscriber changes answer 503 until the TA is connected.
+UDR is different (D11): without the TA it cannot answer anything, so it waits before NRF.

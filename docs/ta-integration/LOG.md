@@ -157,3 +157,40 @@ Newest entry at the bottom. Each entry: what was done, how it was checked, what 
 - Changed the plan: delete order is now data first, phonebook last (decisions D15).
 - Tests: 13 new `provision` tests + 3 schema tests. tasdk and UDR: vet clean, `-race` all pass
   (UDR uses the changed schema).
+
+## 2026-12-08 — Phase 6b: webconsole on `provision`
+
+- New: `WebUI/ta_subscriber.go` (rewritten), `webui_service/trust_anchor.go`, `ta_subscriber_test.go`.
+- Deleted: `backend/ta/`, `backend/ta-pb/` (old client and stubs; would clash with `tasdk/pb`).
+- Handlers call the TA before MongoDB and answer TA errors (409/400/503/500). Before, errors were
+  only logged. DELETE of several subscribers now also deletes them in the TA (before: MongoDB only).
+- Fixed on the way: all slices are stored (M1); SM policy DNN keys are unescaped for the UI (M4);
+  nothing is written to category 0 any more (M3); no panic if `permanentKey` is missing.
+- tasdk: `schema.ParamOf/ParamPrefix` and `provision.Subscriber.Each` (subscriber list: amData of
+  every PLMN).
+- `go.mod`: tasdk with `replace => ../tasdk`. `go.sum` unchanged (same gRPC/protobuf versions).
+- Tests: webconsole `go vet` clean, `go test -race ./backend/...` pass (4 new tests).
+
+## 2026-12-08 — Phase 6c: webconsole + UDR against the real TA
+
+**Setup** (scratchpad): NRF (`oauth: false`), UDR (`trust-anchor-sdk`, `phonebookCacheTtl: 1s`),
+webconsole with an unchanged copy of `config/webuicfg.yaml`. Login `admin`/`free5gc`.
+
+| # | Call | Result |
+|---|---|---|
+| W1 | webconsole POST `imsi-208930000000010` (2 slices, flow rule, QoS flow) | 201; log `[TA] created subscriber ... as owner 5` |
+| W2 | same POST again | 409 (from the MongoDB check that runs first) |
+| W3 | webconsole GET list | both TA subscribers, with PLMN and GPSI |
+| U1-U5 | UDR GET auth / am-data / sm-data / sm-data with `single-nssai` / smf-selection | 200; **both slices**; the filter returns only `112233` |
+| W4 | webconsole GET subscriber | from the TA: 2 slices, flow rule, QoS flow, OPc, DNN keys |
+| W5 | webconsole PUT with 1 slice | 204; UDR sm-data now has 1 slice |
+| W6 | webconsole DELETE | 204; UDR (after 1 s cache) → 404 `USER_NOT_FOUND` |
+| W8 | DELETE again | 204 (`was in TA: false`) |
+
+- First try with `imsi-...0002` got 409 from the **MongoDB** check: MongoDB still held old test
+  subscribers `...0002` and `...0003`. Not a TA problem.
+- A scratch config with `billingServer.enable: false` is refused by upstream validation
+  (`required` on a bool). Used the unchanged config instead.
+- Found: `.gitmodules` pointed `webconsole` to upstream free5gc, but its commits exist only in the fork.
+  Fixed together with the phase 6 pointer (branch `submodule-webconsole-ta-sdk`).
+- Left in the TA: owner 5 (tombstoned data). Left in MongoDB: nothing new.

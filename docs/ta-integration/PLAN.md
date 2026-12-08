@@ -95,9 +95,12 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 ### Phase 6: webconsole on tasdk (`provision`)
 - [x] `tasdk/provision` + schema items and webconsole collections (step 6a). Create: owner → data →
       phonebook last. Delete: data → phonebook last (changed, see decisions D15)
-- [ ] Handlers return 500 when provisioning fails
-- [ ] Category move (TA guide step 4) via the schema table
+- [x] Webconsole on `provision` (step 6b): old `ta/`, `ta-pb/` deleted; TA before MongoDB;
+      errors answer 409 / 400 / 503 / 500; background connect; one smData item per slice
+- [x] Category move (TA guide step 4) via the schema table: nothing in category 0 any more
+- [x] Run against the real TA (step 6c): webconsole POST/PUT/DELETE, UDR reads the result (LOG.md)
 - [ ] Map which Mongo collections are subscriber data before removing the dual write
+      (known so far: PCF and CHF read flow rules, QoS flows, charging data from MongoDB directly)
 
 ### Phase 7: clean-up and end-to-end
 - [ ] Delete old `ta/`, `ta-pb/`, `tadb/` in UDR and webconsole, and the old config value

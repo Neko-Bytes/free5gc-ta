@@ -12,6 +12,7 @@
  tasdkdb.Connector          NFs/udr/internal/database/tasdkdb      (translates Mongo terms)
       │
       ▼  ─────────────── tasdk module (shared) ───────────────
+ provision   whole subscribers: create, replace, delete (webconsole only)
  schema      where does a collection live?  (owner kind, category, key)
  directory   which TA owner belongs to subscriber X?  (the phonebook)
  tastore     JSON records, "not found", delete, safe read-modify-write
@@ -76,6 +77,6 @@ like "this subscriber has no data".
 
 | Who | Does |
 |---|---|
-| webconsole | creates and deletes subscribers (owner + phonebook entry + data) — moves to tasdk in phase 6 |
+| webconsole | creates and deletes subscribers through `tasdk/provision` (owner + data + phonebook entry) |
 | UDR | reads and updates data of existing subscribers. Never creates owners. |
 | UDM, PCF, ... | only talk to UDR over HTTP |

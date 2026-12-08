@@ -67,6 +67,14 @@ UDR alone still needs NRF to register; NRF needs MongoDB (`config/nrfcfg.yaml`).
    curl -i $B/imsi-208930000000099/authentication-data/authentication-subscription   # 404 USER_NOT_FOUND
    ```
 
+## Run the webconsole against the TA
+
+1. `config/webuicfg.yaml`: `trustAnchor.addr` (default `127.0.0.1:9000`); optional `ownerId`, `callTimeout`.
+2. Build: `cd free5gc && make webconsole`, then start it as usual.
+3. In its log: `[TA] connected to trust anchor ... as owner 1`.
+4. Create a subscriber in the UI (or `POST /api/subscriber/...` with the login token in header `Token`).
+   Log: `[TA] created subscriber <SUPI> as owner <N>`.
+
 ## Switch back
 
 Set `dbConnectorType: trust-anchor` again and rebuild. Data written by the new connector uses

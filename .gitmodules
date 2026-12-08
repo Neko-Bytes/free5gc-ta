@@ -34,7 +34,8 @@
 	url = https://github.com/free5gc/go-upf.git
 [submodule "webconsole"]
 	path = webconsole
-	url = https://github.com/free5gc/webconsole.git
+	url = git@github-free5gc:Neko-Bytes/free5gc-ta.git
+	branch = submodule-webconsole-ta-sdk
 [submodule "chf"]
 	path = NFs/chf
 	url = https://github.com/free5gc/chf.git

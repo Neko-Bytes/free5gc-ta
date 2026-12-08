@@ -256,6 +256,30 @@ func (s Subscriber) Items(ctx context.Context, coll string, params schema.Params
 	return out, nil
 }
 
+// Each reads the records of a collection for every value of its key parameter, as
+// value -> JSON. Example: amData of all PLMNs, {"20893": ...}.
+func (s Subscriber) Each(ctx context.Context, coll string) (map[string][]byte, error) {
+	r, err := subscriberResource(coll)
+	if err != nil {
+		return nil, err
+	}
+	prefix, ok := r.ParamPrefix()
+	if !ok {
+		return nil, fmt.Errorf("%w: %s has no key parameter", ErrBadData, coll)
+	}
+	records, err := s.p.store.List(ctx, s.Owner, r.Category, prefix)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte, len(records))
+	for name, data := range records {
+		if v, ok := r.ParamOf(name); ok {
+			out[v] = data
+		}
+	}
+	return out, nil
+}
+
 // --- internal -------------------------------------------------------------------------
 
 // write is one record to write (the owner is filled in by apply).

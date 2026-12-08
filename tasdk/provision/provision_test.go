@@ -300,3 +300,21 @@ func TestList(t *testing.T) {
 		t.Fatalf("List = (%+v, %v), want 2 sorted entries", list, err)
 	}
 }
+
+func TestEach(t *testing.T) {
+	p, _, _ := newTest(t)
+	ctx := context.Background()
+	d := sample()
+	d.Records = append(d.Records, Record{Coll: amColl, Params: schema.Params{"servingPlmnId": "00101"}, Data: []byte(`{}`)})
+	s, err := p.Create(ctx, supi, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.Each(ctx, amColl)
+	if err != nil || len(all) != 2 || all["20893"] == nil || all["00101"] == nil {
+		t.Fatalf("Each = (%v, %v), want amData of 2 PLMNs", all, err)
+	}
+	if _, err := s.Each(ctx, authColl); !errors.Is(err, ErrBadData) {
+		t.Errorf("Each on a fixed key: error = %v, want ErrBadData", err)
+	}
+}

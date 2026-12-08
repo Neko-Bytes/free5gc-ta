@@ -121,6 +121,33 @@ func (r Resource) ListPrefix(p Params) (string, error) {
 	return r.List.Prefix + v, nil
 }
 
+// ParamOf is the reverse of Key for the first parameter rule: "amData_20893" -> "20893".
+// ok is false if key was not built by that rule (other prefix, empty value, or an item key).
+func (r Resource) ParamOf(key string) (value string, ok bool) {
+	for _, rule := range r.Keys {
+		if rule.Param == "" {
+			continue
+		}
+		value, found := strings.CutPrefix(key, rule.Prefix)
+		if !found || value == "" || strings.Contains(value, ItemSep) {
+			return "", false
+		}
+		return value, true
+	}
+	return "", false
+}
+
+// ParamPrefix is the key prefix of the first parameter rule ("amData_"), and ok is
+// false if the resource has no parameter rule.
+func (r Resource) ParamPrefix() (prefix string, ok bool) {
+	for _, rule := range r.Keys {
+		if rule.Param != "" {
+			return rule.Prefix, true
+		}
+	}
+	return "", false
+}
+
 // ItemSep separates the list prefix from the item ID in an item key.
 const ItemSep = "/"
 
