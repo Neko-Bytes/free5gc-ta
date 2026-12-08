@@ -62,3 +62,49 @@ Newest entry at the bottom. Each entry: what was done, how it was checked, what 
 - tasdk: 44 top-level unit tests, all pass.
 - Tried to start the TA with Docker: `permission denied ... /var/run/docker.sock`
   (user not in the `docker` group). Waiting for the user to start it.
+
+## 2026-12-08 — Commits and push
+
+- One commit per phase, in the order the work was done. Each commit holds the final state of its
+  files (e.g. `tastore` is committed without the later-removed `MemBackend.Raw`).
+- Each tasdk phase commit was built and tested on its own in a temporary worktree.
+- Remote branches (existing branches were not touched):
+
+  | Checkout | Local branch | Remote branch |
+  |---|---|---|
+  | `free5gc` | `feature/ta-sdk` | `feature/ta-sdk` |
+  | `NFs/udr` | `feature/ta-sdk` | `submodule-udr-ta-sdk` (`.gitmodules` now tracks it) |
+  | `webconsole` | `feature/ta-sdk` | not pushed yet (no changes before phase 6) |
+
+- Order for submodules: commit and push the submodule first, then commit the new pointer in `free5gc`.
+- From now on: commit and push when a phase is finished.
+
+## 2026-12-08 — trust-anchor: merged `origin/main` into `5g-integration`
+
+- `origin/main` had one new commit: `903a8f5` "docs: free5gc-ta integration guide describes what was built".
+  It changes only `docs/free5gc-ta-tandem-integration.md` and `deploy/tandem-lab-operator/README.md`.
+- Merged with `git merge --no-ff origin/main` → merge commit `55fc9ba`. No conflicts
+  (`5g-integration` had not changed those two files). Not pushed.
+- **Important for our plan:** the guide's new section "State" says TANDEM's fork `sdr/free5gc-ta`
+  (branch `feature/ta-integration`) already has steps 1-4, merged 2026-11-20: `taclient` (shared mTLS
+  client, stubs in `taclient/tapb/` from the same client commit `55daa20` as ours), home DIDs, UE takeover,
+  category move. See PLAN.md, open decision 1.
+
+## 2026-12-08 — trust-anchor: `trust-anchor-web` did not build (Docker)
+
+- Symptom: `docker compose up --build` failed at the `trust-anchor-web` service.
+- Cause: TA commit `14f0b78` moved the gRPC proto into the `trust-anchor-client` crate.
+  `src/bin/web_console.rs` still generated it itself (`include_proto!`), and missed two new
+  proto fields (`GetCategory.ta_id`, `CatConfig.write_decision_function`).
+- Fix: commit `d69ec0a` on `5g-integration` (use `trust_anchor::protos`, set the two fields).
+  Checked with `cargo check --bin trust-anchor-web`. Not pushed.
+- Lesson: when the TA proto changes, every client must follow: our Go stubs too (`tasdk/pb/gen.sh`).
+
+## 2026-12-08 — Phase 4: interop tests run against the real TA
+
+- TA: full Docker stack from trust-anchor `5g-integration` `d69ec0a` (legacy listener `127.0.0.1:9000`).
+- `go test -tags=interop -count=1 -v ./interop/`: **5/5 pass**.
+- The TA was fresh: the test's `AddOwner` returned owner 2. The admin link to it was usable after 1 ms.
+- `TestNoLinkIsDenied` passed: reading another owner's category without a link gives
+  `PERMISSION_DENIED` (→ `taconn.ErrDenied`). The proto comment that says "empty value" is outdated.
+- Left in the TA (cannot be deleted): owner 2, values in category `0x7f` of owners 1 and 2.

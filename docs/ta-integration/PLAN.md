@@ -69,8 +69,8 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 
 ### Phase 4: interop tests against a real TA (`interop`, build tag `interop`)
 - [x] Written: missing key = empty; write/read; tastore on real TA; admin link after `AddOwner`; no link = PERMISSION_DENIED
-- [ ] Run against a real TA (none running yet)
-- [ ] Run: `docker compose up` in trust-anchor, then `go test -tags=interop ./interop/`
+- [x] Run against a real TA (trust-anchor `d69ec0a`, Docker): 5/5 pass. Confirms: a read without
+      access gives PERMISSION_DENIED (the comment at `trust_anchor.proto:316` is outdated)
 
 ### Phase 5: UDR adapter
 - [x] UDR's old `internal/ta` now uses `tasdk/pb`; old `internal/ta-pb` deleted (two copies of the
@@ -105,7 +105,11 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 - [ ] Home DIDs in `provision`; cache invalidation via `subscribe_value_updates`; UE takeover test
 
 ## Open decisions
-1. Relation to TANDEM's fork `sdr/free5gc-ta` (TA guide line 26).
+1. Relation to TANDEM's fork `sdr/free5gc-ta` (`git-in.dfki.de/sdr/free5gc-ta`, branch `feature/ta-integration`).
+   **New fact (TA main `903a8f5`, merged 2026-12-08):** the TA guide's section "State" says TANDEM already built
+   steps 1-4 there and merged them on 2026-11-20: a shared mTLS client `taclient` used by UDR and webconsole,
+   home DIDs, the UE takeover test, and the category move. That overlaps with our phases 1, 6 and 8.
+   Decide before phase 6: build on their `taclient`, merge with it, or keep `tasdk` separate.
 2. Final module path (matters only when the `replace` lines go away).
 3. Should volatile context (AMF/SMF registrations, SQN) live in TA? A schema-table choice; settle before phase 8.
 
@@ -122,4 +126,5 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 ## Log
 - 2026-12-08: phase 0 done; phase 1 code and tests written, not yet compiled.
 - 2026-12-08: phases 1-3 green (`go vet`, `go test -race`). Phase 4 tests written and compile; not run (no TA running).
+- 2026-12-08: phase 4 run against the real TA (Docker): 5/5 interop tests pass.
 - 2026-12-08: phase 5 done in code: UDR `trust-anchor-sdk` connector, config, startup; UDR `go vet` + `go test -race ./...` green. Not yet run against a real TA.
