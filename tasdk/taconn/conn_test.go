@@ -1,0 +1,356 @@
+package taconn
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/pb"
+)
+
+// fakeTA is a tiny in-memory trust anchor. It implements only the RPCs taconn uses.
+// Embedding pb.UnimplementedTrustAnchorServer answers all other RPCs with UNIMPLEMENTED.
+type fakeTA struct {
+	pb.UnimplementedTrustAnchorServer
+
+	mu          sync.Mutex
+	taID        string
+	owners      map[uint64]bool   // owners that exist
+	data        map[string][]byte // "owner/cat/key" -> value
+	lastCaller  []uint64          // owner IDs seen in id-bin, in call order
+	readErr     error             // if set, Read returns it
+	blockReads  bool              // if set, Read waits until the client gives up
+	nextOwnerID uint64
+}
+
+func newFakeTA() *fakeTA {
+	return &fakeTA{
+		taID:        "ta-test",
+		owners:      map[uint64]bool{1: true},
+		data:        map[string][]byte{},
+		nextOwnerID: 100,
+	}
+}
+
+func dataKey(owner uint64, cat []byte, key []byte) string {
+	return fmt.Sprintf("%d/%x/%s", owner, cat, key)
+}
+
+// caller reads the id-bin metadata like the real legacy listener does.
+func (f *fakeTA) caller(ctx context.Context) (uint64, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	vals := md.Get("id-bin")
+	if len(vals) != 1 || len(vals[0]) != 8 {
+		return 0, status.Error(codes.Unauthenticated, "missing or malformed id-bin")
+	}
+	id := binary.BigEndian.Uint64([]byte(vals[0]))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastCaller = append(f.lastCaller, id)
+	if !f.owners[id] {
+		return 0, status.Errorf(codes.Unauthenticated, "unknown owner %d", id)
+	}
+	return id, nil
+}
+
+func (f *fakeTA) checkLocation(l *pb.Location) error {
+	if l == nil || l.GetTaId() != f.taID || len(l.GetCategory()) != 1 {
+		return status.Error(codes.InvalidArgument, "bad location")
+	}
+	return nil
+}
+
+func (f *fakeTA) GetTaId(context.Context, *pb.Empty) (*pb.TaId, error) {
+	return &pb.TaId{TaId: f.taID}, nil
+}
+
+func (f *fakeTA) GetMap(ctx context.Context, _ *pb.GetMap) (*pb.GetMapResponse, error) {
+	if _, err := f.caller(ctx); err != nil {
+		return nil, err
+	}
+	return &pb.GetMapResponse{}, nil
+}
+
+func (f *fakeTA) Read(ctx context.Context, req *pb.Read) (*pb.ReadResponse, error) {
+	if _, err := f.caller(ctx); err != nil {
+		return nil, err
+	}
+	if err := f.checkLocation(req.GetLocation()); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	readErr, block := f.readErr, f.blockReads
+	f.mu.Unlock()
+	if block {
+		<-ctx.Done() // wait until the client's deadline ends the call
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	l := req.GetLocation()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return &pb.ReadResponse{Value: f.data[dataKey(l.GetOwnerId(), l.GetCategory(), l.GetKey())]}, nil
+}
+
+func (f *fakeTA) Write(ctx context.Context, req *pb.Write) (*pb.Empty, error) {
+	if _, err := f.caller(ctx); err != nil {
+		return nil, err
+	}
+	if err := f.checkLocation(req.GetLocation()); err != nil {
+		return nil, err
+	}
+	l := req.GetLocation()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.data[dataKey(l.GetOwnerId(), l.GetCategory(), l.GetKey())] = req.GetValue()
+	return &pb.Empty{}, nil
+}
+
+func (f *fakeTA) GetCategory(ctx context.Context, req *pb.GetCategory) (*pb.GetCategoryResponse, error) {
+	if _, err := f.caller(ctx); err != nil {
+		return nil, err
+	}
+	prefix := fmt.Sprintf("%d/%x/", req.GetOwnerId(), req.GetCategory())
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	res := &pb.GetCategoryResponse{}
+	for k, v := range f.data {
+		if len(k) > len(prefix) && k[:len(prefix)] == prefix {
+			res.Entries = append(res.Entries, &pb.GetCategoryResponse_KvPair{Key: []byte(k[len(prefix):]), Value: v})
+		}
+	}
+	return res, nil
+}
+
+func (f *fakeTA) AddOwner(context.Context, *pb.AddOwner) (*pb.AddOwnerResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := f.nextOwnerID
+	f.nextOwnerID++
+	f.owners[id] = true
+	return &pb.AddOwnerResponse{OwnerId: id, TaId: f.taID}, nil
+}
+
+// startFakeTA runs f on an in-memory listener ("bufconn") and returns a Config that
+// connects to it. No network port is opened.
+func startFakeTA(t *testing.T, f *fakeTA) Config {
+	t.Helper()
+	lis := bufconn.Listen(1 << 20)
+	srv := grpc.NewServer()
+	pb.RegisterTrustAnchorServer(srv, f)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	return Config{
+		Addr:        "passthrough:///bufnet",
+		Auth:        LegacyAuth{OwnerID: 1},
+		CallTimeout: 300 * time.Millisecond,
+		extraDialOptions: []grpc.DialOption{
+			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+				return lis.DialContext(ctx)
+			}),
+		},
+	}
+}
+
+func dialFake(t *testing.T, f *fakeTA) *Conn {
+	t.Helper()
+	c, err := Dial(context.Background(), startFakeTA(t, f))
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func TestDialSendsIDBinAndLearnsTaID(t *testing.T) {
+	f := newFakeTA()
+	c := dialFake(t, f)
+
+	if c.TaID() != "ta-test" {
+		t.Errorf("TaID() = %q, want %q", c.TaID(), "ta-test")
+	}
+	if c.OwnerID() != 1 {
+		t.Errorf("OwnerID() = %d, want 1", c.OwnerID())
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.lastCaller) == 0 || f.lastCaller[0] != 1 {
+		t.Errorf("TA saw callers %v, want owner 1 from id-bin", f.lastCaller)
+	}
+}
+
+func TestWriteThenRead(t *testing.T) {
+	c := dialFake(t, newFakeTA())
+	ctx := context.Background()
+	loc := Location{Owner: 7, Category: 0x03, Key: "auth"}
+
+	if err := c.Write(ctx, loc, []byte(`{"k":"v"}`)); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	got, err := c.Read(ctx, loc)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if string(got) != `{"k":"v"}` {
+		t.Errorf("Read = %q, want %q", got, `{"k":"v"}`)
+	}
+}
+
+func TestReadMissingKeyIsEmptyNotError(t *testing.T) {
+	c := dialFake(t, newFakeTA())
+	got, err := c.Read(context.Background(), Location{Owner: 7, Category: 0x03, Key: "nope"})
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("Read = %q, want empty", got)
+	}
+}
+
+func TestListCategory(t *testing.T) {
+	c := dialFake(t, newFakeTA())
+	ctx := context.Background()
+	for _, k := range []string{"amData_20893", "smData_20893"} {
+		if err := c.Write(ctx, Location{Owner: 7, Category: 0x03, Key: k}, []byte("x")); err != nil {
+			t.Fatalf("Write %s: %v", k, err)
+		}
+	}
+	// Different category: must not show up.
+	if err := c.Write(ctx, Location{Owner: 7, Category: 0x04, Key: "amPolicy"}, []byte("x")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	got, err := c.ListCategory(ctx, 7, 0x03)
+	if err != nil {
+		t.Fatalf("ListCategory: %v", err)
+	}
+	if len(got) != 2 || got["amData_20893"] == nil || got["smData_20893"] == nil {
+		t.Errorf("ListCategory = %v, want the two category-3 keys", got)
+	}
+}
+
+func TestAddOwner(t *testing.T) {
+	c := dialFake(t, newFakeTA())
+	id, err := c.AddOwner(context.Background())
+	if err != nil {
+		t.Fatalf("AddOwner: %v", err)
+	}
+	if id != 100 {
+		t.Errorf("AddOwner = %d, want 100", id)
+	}
+}
+
+func TestReadPermissionDeniedMapsToErrDenied(t *testing.T) {
+	f := newFakeTA()
+	c := dialFake(t, f)
+	f.mu.Lock()
+	f.readErr = status.Error(codes.PermissionDenied, "no link")
+	f.mu.Unlock()
+
+	_, err := c.Read(context.Background(), Location{Owner: 7, Category: 0x00, Key: "webAuth"})
+	if !errors.Is(err, ErrDenied) {
+		t.Fatalf("Read error = %v, want ErrDenied", err)
+	}
+}
+
+func TestCallTimeoutEndsSlowCall(t *testing.T) {
+	f := newFakeTA()
+	c := dialFake(t, f)
+	f.mu.Lock()
+	f.blockReads = true
+	f.mu.Unlock()
+
+	start := time.Now()
+	_, err := c.Read(context.Background(), Location{Owner: 7, Category: 0x03, Key: "auth"})
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Read error = %v, want ErrUnavailable", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("Read took %v, the 300ms CallTimeout did not apply", d)
+	}
+}
+
+func TestDialUnknownOwnerFails(t *testing.T) {
+	cfg := startFakeTA(t, newFakeTA())
+	cfg.Auth = LegacyAuth{OwnerID: 42} // does not exist in the fake
+	_, err := Dial(context.Background(), cfg)
+	if !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("Dial error = %v, want ErrUnauthenticated", err)
+	}
+}
+
+func TestDialEmptyTaIDFails(t *testing.T) {
+	f := newFakeTA()
+	f.taID = ""
+	_, err := Dial(context.Background(), startFakeTA(t, f))
+	if !errors.Is(err, ErrInternal) {
+		t.Fatalf("Dial error = %v, want ErrInternal", err)
+	}
+}
+
+func TestDialInvalidConfig(t *testing.T) {
+	cases := map[string]Config{
+		"no addr":   {Auth: LegacyAuth{OwnerID: 1}},
+		"no auth":   {Addr: "127.0.0.1:9000"},
+		"owner 0":   {Addr: "127.0.0.1:9000", Auth: LegacyAuth{}},
+		"neg. time": {Addr: "127.0.0.1:9000", Auth: LegacyAuth{OwnerID: 1}, CallTimeout: -1},
+	}
+	for name, cfg := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Dial(context.Background(), cfg); !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("Dial error = %v, want ErrInvalidConfig", err)
+			}
+		})
+	}
+}
+
+func TestDialWithRetryGivesUpWhenContextEnds(t *testing.T) {
+	cfg := Config{
+		Addr:        "passthrough:///unreachable",
+		Auth:        LegacyAuth{OwnerID: 1},
+		CallTimeout: 100 * time.Millisecond,
+		extraDialOptions: []grpc.DialOption{
+			grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
+				return nil, errors.New("connection refused (test)")
+			}),
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+
+	attempts := 0
+	_, err := DialWithRetry(ctx, cfg, 50*time.Millisecond, func(int, error) { attempts++ })
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("DialWithRetry error = %v, want ErrUnavailable and DeadlineExceeded", err)
+	}
+	if attempts < 2 {
+		t.Errorf("attempts = %d, want at least 2 retries", attempts)
+	}
+}
+
+func TestDialWithRetryStopsOnUnauthenticated(t *testing.T) {
+	cfg := startFakeTA(t, newFakeTA())
+	cfg.Auth = LegacyAuth{OwnerID: 42}
+	attempts := 0
+	_, err := DialWithRetry(context.Background(), cfg, 10*time.Millisecond, func(int, error) { attempts++ })
+	if !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("error = %v, want ErrUnauthenticated", err)
+	}
+	if attempts != 0 {
+		t.Errorf("retried %d times, want no retry for a rejected identity", attempts)
+	}
+}
