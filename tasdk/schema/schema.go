@@ -10,6 +10,8 @@ package schema
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // Categories in an owner space (one byte in the TA).
@@ -117,6 +119,45 @@ func (r Resource) ListPrefix(p Params) (string, error) {
 		return "", fmt.Errorf("%w: listing %s needs %q", ErrMissingParam, r.Coll, r.List.Param)
 	}
 	return r.List.Prefix + v, nil
+}
+
+// ItemSep separates the list prefix from the item ID in an item key.
+const ItemSep = "/"
+
+// ItemKey returns the key of one item of a listable collection: ListPrefix + "/" + id.
+// Items let one subscriber hold several records of one collection, e.g. one smData
+// record per network slice. A "get many" on the collection finds all of them.
+func (r Resource) ItemKey(p Params, id string) (string, error) {
+	if id == "" {
+		return "", fmt.Errorf("%w: %s needs an item ID", ErrMissingParam, r.Coll)
+	}
+	prefix, err := r.ListPrefix(p)
+	if err != nil {
+		return "", err
+	}
+	return prefix + ItemSep + id, nil
+}
+
+// InList reports whether key belongs to the list with this prefix: the single record
+// (key == prefix) or one of its items (prefix + "/" + id). Use it instead of a plain
+// prefix test, because "smData_20893" is also a prefix of "smData_208930/...".
+func InList(key, prefix string) bool {
+	return key == prefix || strings.HasPrefix(key, prefix+ItemSep)
+}
+
+// SubscriberCategories returns the categories that hold subscriber data, in ascending
+// order. Deleting a subscriber clears these categories of its owner.
+func SubscriberCategories() []byte {
+	seen := map[byte]bool{}
+	var out []byte
+	for _, r := range table {
+		if r.Owner == OwnerSubscriber && !seen[r.Category] {
+			seen[r.Category] = true
+			out = append(out, r.Category)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (r Resource) keyParams() []string {

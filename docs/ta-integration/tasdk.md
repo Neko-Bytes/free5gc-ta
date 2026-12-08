@@ -56,6 +56,12 @@ Read the packages from the bottom up, in this order.
 - **Tests:** `TestCoversAllUDRCollections` reads UDR's source code and fails if UDR uses a collection
   the table does not know. This is the alarm when upstream free5gc adds a route.
 
+- **Items (phase 6):** a listable collection can hold several records of one subscriber:
+  `ItemKey` gives `smData_20893/1-010203` (one per network slice). `InList(key, prefix)` tells
+  whether a key belongs to a list; it does not mix up `smData_20893` and `smData_208930/...`.
+- **Webconsole-only collections (phase 6):** `webAuth` (cat 3), `flowRules_<plmn>`, `qosFlows_<plmn>`,
+  `chargingDatas_<plmn>` (cat 4). Only the webconsole UI reads them back.
+
 ## directory — the phonebook
 
 - **Job:** map a subscriber (SUPI) to its TA owner.
@@ -66,6 +72,25 @@ Read the packages from the bottom up, in this order.
   - Cache in RAM for 30 s (configurable). Why a limit: the webconsole runs in another process and
     may re-create a subscriber with a new owner.
 - **Tests:** `directory_test.go` (cache expiry with a fake clock, legacy values, parallel lookups).
+
+## provision — add, replace, delete whole subscribers
+
+- **Job:** everything the webconsole does with subscribers. It is the only code that creates owners.
+- **Main parts:**
+  - `Create(supi, Data)`: fails with `ErrExists` if the SUPI is in the phonebook.
+  - `Put(supi, Data)`: replaces the named records and item sets; creates the subscriber if missing.
+  - `Delete(supi)`: clears categories 3 and 4 of the owner, then removes the phonebook entry.
+  - `Lookup`, `List`, and on a `Subscriber`: `Get(coll, params)`, `Items(coll, params)`.
+  - `Data` = `Records` (one value each) + `Sets` (all items of a list, e.g. all slices).
+- **Important rules:**
+  - Order: Create = owner → data → phonebook **last**. Delete = data → phonebook **last**.
+  - All input is checked **before** `AddOwner` (an owner can never be deleted again).
+  - After `AddOwner`, writes refused with `ErrDenied` are retried up to 5 s (admin link not ready).
+  - `Put` with an `ItemSet` deletes the other items of that list (a removed slice disappears).
+    Records that `Put` does not name stay (e.g. what the UDR wrote at runtime).
+  - Only subscriber data: core data (shared data, application data) is refused.
+- **Tests:** `provision_test.go` (write order, duplicate, admin-link wait, bad data, item replace,
+  delete order).
 
 ## interop — tests against a real TA
 

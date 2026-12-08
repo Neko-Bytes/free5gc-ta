@@ -172,3 +172,47 @@ func TestCoversAllUDRCollections(t *testing.T) {
 		}
 	}
 }
+
+func TestItemKey(t *testing.T) {
+	r, err := Lookup("subscriptionData.provisionedData.smData")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := r.ItemKey(Params{"servingPlmnId": "20893"}, "1-010203")
+	if err != nil || key != "smData_20893/1-010203" {
+		t.Fatalf("ItemKey = (%q, %v), want smData_20893/1-010203", key, err)
+	}
+	if _, err := r.ItemKey(Params{"servingPlmnId": "20893"}, ""); !errors.Is(err, ErrMissingParam) {
+		t.Errorf("empty item ID: error = %v, want ErrMissingParam", err)
+	}
+	auth, _ := Lookup("subscriptionData.authenticationData.authenticationSubscription")
+	if _, err := auth.ItemKey(Params{}, "x"); !errors.Is(err, ErrNotListable) {
+		t.Errorf("not listable: error = %v, want ErrNotListable", err)
+	}
+}
+
+func TestInList(t *testing.T) {
+	tests := []struct {
+		key  string
+		want bool
+	}{
+		{"smData_20893", true},            // old single record
+		{"smData_20893/1-010203", true},   // item
+		{"smData_208930/1-010203", false}, // another PLMN that starts with the same digits
+		{"smData_2089", false},
+		{"amData_20893", false},
+	}
+	for _, tt := range tests {
+		if got := InList(tt.key, "smData_20893"); got != tt.want {
+			t.Errorf("InList(%q) = %v, want %v", tt.key, got, tt.want)
+		}
+	}
+}
+
+func TestSubscriberCategories(t *testing.T) {
+	got := SubscriberCategories()
+	want := []byte{CatSubscriptionData, CatPolicyData}
+	if string(got) != string(want) {
+		t.Fatalf("SubscriberCategories = %v, want %v", got, want)
+	}
+}

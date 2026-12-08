@@ -140,3 +140,20 @@ Newest entry at the bottom. Each entry: what was done, how it was checked, what 
 - Shutdown (Ctrl-C): SBI stopped, deregistered from NRF, UDR terminated.
 - Not tested here: a TA outage while UDR runs (covered by unit tests), a full core with UE registration
   (phase 7).
+
+## 2026-12-08 — Tried to read TANDEM's fork `sdr/free5gc-ta`
+
+- `git clone git@git-in.dfki.de:sdr/free5gc-ta.git` → GitLab: "could not be found or you don't have
+  permission to view it". HTTPS asks for a login. Our SSH key works (`intralogistik-demo/trust-anchor` lists fine).
+- So: no access with this account. Everything we know about the fork comes from the TA docs
+  (`trust-anchor/docs/free5gc-ta-tandem-integration.md`). Open decision 1 in PLAN.md stays open.
+
+## 2026-12-08 — Phase 6a: `schema` items and `provision`
+
+- Decision: continue with `tasdk` without TANDEM's fork (no access). See decisions D18.
+- `schema`: `ItemKey`, `InList`, `SubscriberCategories`; 4 webconsole-only collections
+  (`webAuth` cat 3; `flowRules_`, `qosFlows_`, `chargingDatas_` cat 4).
+- New package `provision`: Create / Put / Delete / Lookup / List / Get / Items.
+- Changed the plan: delete order is now data first, phonebook last (decisions D15).
+- Tests: 13 new `provision` tests + 3 schema tests. tasdk and UDR: vet clean, `-race` all pass
+  (UDR uses the changed schema).

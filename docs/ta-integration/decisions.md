@@ -54,3 +54,19 @@ clear startup error.
 
 **D14. Keep it small.** Only what a current phase needs is built. Example: `MemBackend.Raw` was
 removed because nothing used it; mTLS waits for phase 8.
+
+**D15. Delete order: data first, phonebook entry last.** (Changed from the first plan, which had
+the phonebook first.) Why: if a step fails, the entry still points to the owner, so a retry can
+finish the job. With the phonebook first, the owner ID would be lost and the data left behind.
+This is also the order in the TA guide (step 2).
+
+**D16. One smData item per network slice.** Why: the old code stored only the first slice, so
+PDU sessions on other slices had no data (notes M1). The UDR finds the items with the list prefix
+it already uses; no UDR change was needed.
+
+**D17. `provision` checks all input before `AddOwner`.** Why: an owner can never be deleted, so bad
+input must not cost one.
+
+**D18. Keep `tasdk` separate from TANDEM's `taclient` (for now).** Why: we have no read access to
+`sdr/free5gc-ta` (2026-12-08), and the user chose to continue. Their documented design is kept in
+mind: phonebook value = owner ID + home DID, deletes write empty values, data in categories 3/4.

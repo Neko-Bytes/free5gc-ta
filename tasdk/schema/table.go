@@ -28,6 +28,8 @@ var table = []Resource{
 		Owner: OwnerSubscriber, Category: CatSubscriptionData, Keys: by("servingPlmnId", "amData_")}, // same
 	{Coll: "subscriptionData.provisionedData.smfSelectionSubscriptionData", Type: "smfSelData",
 		Owner: OwnerSubscriber, Category: CatSubscriptionData, Keys: by("servingPlmnId", "smfSelData_")}, // same
+	// The webconsole writes one item per network slice: "smData_<plmn>/<slice>" (ItemKey).
+	// The old single record "smData_<plmn>" (first slice only) is still found by the list.
 	{Coll: "subscriptionData.provisionedData.smData", Type: "smData",
 		Owner: OwnerSubscriber, Category: CatSubscriptionData, Keys: by("servingPlmnId", "smData_"),
 		List: &KeyRule{Param: "servingPlmnId", Prefix: "smData_"}}, // same key; list fixed (was: whole category)
@@ -85,6 +87,18 @@ var table = []Resource{
 	{Coll: "policyData.bdtData", Type: "bdtData",
 		Owner: OwnerCore, Category: CatPolicyData, Keys: by("bdtReferenceId", "bdtData_"),
 		List: &KeyRule{Prefix: "bdtData_"}}, // fixed (list returned other policy records too)
+
+	// --- Webconsole only: data that only the webconsole UI reads back -----------------------
+	// The UDR never asks for these. PCF and CHF still read their copies from MongoDB.
+	// Before tasdk these keys were in category 0, where the core has no link (TA guide step 4).
+	{Coll: "subscriptionData.authenticationData.webAuthenticationSubscription", Type: "webAuth",
+		Owner: OwnerSubscriber, Category: CatSubscriptionData, Keys: fixed("webAuth")}, // moved from cat 0
+	{Coll: "policyData.ues.flowRule", Type: "flowRules", // value: the UI's list of flow rules
+		Owner: OwnerSubscriber, Category: CatPolicyData, Keys: by("servingPlmnId", "flowRules_")}, // moved from cat 0
+	{Coll: "policyData.ues.qosFlow", Type: "qosFlows", // value: the UI's list of QoS flows
+		Owner: OwnerSubscriber, Category: CatPolicyData, Keys: by("servingPlmnId", "qosFlows_")}, // moved from cat 0
+	{Coll: "policyData.ues.chargingData", Type: "chargingDatas", // value: the UI's list of charging data
+		Owner: OwnerSubscriber, Category: CatPolicyData, Keys: by("servingPlmnId", "chargingDatas_")}, // moved from cat 0
 
 	// --- Application data: core owner, own categories --------------------------------------
 	{Coll: "applicationData.influenceData", Type: "influenceData",

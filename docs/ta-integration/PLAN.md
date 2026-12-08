@@ -93,7 +93,8 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 - [ ] Known limit: identity lookup by GPSI does not work (the phonebook is keyed by SUPI)
 
 ### Phase 6: webconsole on tasdk (`provision`)
-- [ ] Create: data keys first, phonebook entry last. Delete: phonebook first, then data
+- [x] `tasdk/provision` + schema items and webconsole collections (step 6a). Create: owner → data →
+      phonebook last. Delete: data → phonebook last (changed, see decisions D15)
 - [ ] Handlers return 500 when provisioning fails
 - [ ] Category move (TA guide step 4) via the schema table
 - [ ] Map which Mongo collections are subscriber data before removing the dual write
@@ -113,6 +114,8 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
    steps 1-4 there and merged them on 2026-11-20: a shared mTLS client `taclient` used by UDR and webconsole,
    home DIDs, the UE takeover test, and the category move. That overlaps with our phases 1, 6 and 8.
    Decide before phase 6: build on their `taclient`, merge with it, or keep `tasdk` separate.
+   **2026-12-08:** no read access to the fork (GitLab: not found / no permission). User decision: continue
+   with `tasdk` (decisions D18). Revisit when access is granted.
 2. Final module path (matters only when the `replace` lines go away).
 3. Should volatile context (AMF/SMF registrations, SQN) live in TA? A schema-table choice; settle before phase 8.
 

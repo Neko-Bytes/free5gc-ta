@@ -1,0 +1,302 @@
+package provision
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/directory"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/schema"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/tastore"
+)
+
+const (
+	coreOwner = 1
+	supi      = "imsi-208930000000001"
+	authColl  = "subscriptionData.authenticationData.authenticationSubscription"
+	amColl    = "subscriptionData.provisionedData.amData"
+	smColl    = "subscriptionData.provisionedData.smData"
+	plmn      = "20893"
+)
+
+// testTA is a fake TA: a MemBackend that also creates owners, records the order of
+// writes, and can refuse the first writes to a new owner (the admin link is not ready).
+type testTA struct {
+	*tastore.MemBackend
+	mu         sync.Mutex
+	nextOwner  uint64
+	denyFirst  int // refuse this many writes to each new owner
+	denied     map[uint64]int
+	writeOrder []string
+	addErr     error
+}
+
+func newTestTA() *testTA {
+	return &testTA{MemBackend: tastore.NewMemBackend(), nextOwner: 10, denied: map[uint64]int{}}
+}
+
+func (t *testTA) AddOwner(context.Context) (uint64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.addErr != nil {
+		return 0, t.addErr
+	}
+	t.nextOwner++
+	return t.nextOwner, nil
+}
+
+func (t *testTA) Write(ctx context.Context, l taconn.Location, value []byte) error {
+	t.mu.Lock()
+	if l.Owner != coreOwner && t.denied[l.Owner] < t.denyFirst {
+		t.denied[l.Owner]++
+		t.mu.Unlock()
+		return fmt.Errorf("fake: %w", taconn.ErrDenied)
+	}
+	t.writeOrder = append(t.writeOrder, fmt.Sprintf("%d/%#02x/%s", l.Owner, l.Category, l.Key))
+	t.mu.Unlock()
+	return t.MemBackend.Write(ctx, l, value)
+}
+
+func (t *testTA) order() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]string(nil), t.writeOrder...)
+}
+
+func newTest(t *testing.T) (*Provisioner, *testTA, *tastore.Store) {
+	t.Helper()
+	ta := newTestTA()
+	store := tastore.New(ta)
+	dir := directory.New(store, coreOwner, directory.Options{CacheTTL: -1})
+	return New(ta, store, dir, Options{LinkWait: time.Second, retryEvery: time.Millisecond}), ta, store
+}
+
+func sample() Data {
+	return Data{
+		Records: []Record{
+			{Coll: authColl, Data: []byte(`{"authenticationMethod":"5G_AKA"}`)},
+			{Coll: amColl, Params: schema.Params{"servingPlmnId": plmn}, Data: []byte(`{"gpsis":["msisdn-1"]}`)},
+		},
+		Sets: []ItemSet{{Coll: smColl, Params: schema.Params{"servingPlmnId": plmn}, Items: map[string][]byte{
+			"1-010203": []byte(`{"singleNssai":{"sst":1,"sd":"010203"}}`),
+			"1-112233": []byte(`{"singleNssai":{"sst":1,"sd":"112233"}}`),
+		}}},
+	}
+}
+
+func TestCreateWritesDataThenPhonebook(t *testing.T) {
+	p, ta, _ := newTest(t)
+	ctx := context.Background()
+
+	s, err := p.Create(ctx, supi, sample())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"11/0x03/auth",
+		"11/0x03/amData_20893",
+		"11/0x03/smData_20893/1-010203",
+		"11/0x03/smData_20893/1-112233",
+		"1/0x10/ue-map/" + supi, // the phonebook entry comes last
+	}
+	if got := ta.order(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("write order\n got %v\nwant %v", got, want)
+	}
+
+	got, err := p.Lookup(ctx, supi)
+	if err != nil || got.Owner != s.Owner || s.Owner != 11 {
+		t.Fatalf("Lookup = (%+v, %v), want owner 11", got, err)
+	}
+	am, err := got.Get(ctx, amColl, schema.Params{"servingPlmnId": plmn})
+	if err != nil || string(am) != `{"gpsis":["msisdn-1"]}` {
+		t.Fatalf("Get amData = (%s, %v)", am, err)
+	}
+	items, err := got.Items(ctx, smColl, schema.Params{"servingPlmnId": plmn})
+	if err != nil || len(items) != 2 || items["1-112233"] == nil {
+		t.Fatalf("Items = (%v, %v), want 2 slices", items, err)
+	}
+}
+
+func TestCreateTwiceIsRefusedWithoutNewOwner(t *testing.T) {
+	p, ta, _ := newTest(t)
+	ctx := context.Background()
+	if _, err := p.Create(ctx, supi, sample()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Create(ctx, supi, sample()); !errors.Is(err, ErrExists) {
+		t.Fatalf("second Create error = %v, want ErrExists", err)
+	}
+	if ta.nextOwner != 11 {
+		t.Errorf("a duplicate created owner %d; owners cost a permanent TA entry", ta.nextOwner)
+	}
+}
+
+func TestCreateWaitsForAdminLink(t *testing.T) {
+	p, ta, _ := newTest(t)
+	ta.denyFirst = 3 // the first 3 writes to the new owner are refused
+	if _, err := p.Create(context.Background(), supi, sample()); err != nil {
+		t.Fatalf("Create should retry refused writes: %v", err)
+	}
+}
+
+func TestCreateGivesUpAndRegistersNothing(t *testing.T) {
+	p, ta, _ := newTest(t)
+	ta.denyFirst = 1 << 30 // never ready
+	p.linkWait = 20 * time.Millisecond
+
+	_, err := p.Create(context.Background(), supi, sample())
+	if !errors.Is(err, taconn.ErrDenied) {
+		t.Fatalf("error = %v, want ErrDenied", err)
+	}
+	if _, err := p.Lookup(context.Background(), supi); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("subscriber must not be visible after a failed Create, Lookup error = %v", err)
+	}
+}
+
+func TestBadDataWritesNothing(t *testing.T) {
+	tests := map[string]Data{
+		"unknown collection": {Records: []Record{{Coll: "nope", Data: []byte(`{}`)}}},
+		"missing param":      {Records: []Record{{Coll: amColl, Data: []byte(`{}`)}}},
+		"invalid JSON":       {Records: []Record{{Coll: authColl, Data: []byte(`{`)}}},
+		"core data":          {Records: []Record{{Coll: "applicationData.pfds", Params: schema.Params{"applicationId": "a"}, Data: []byte(`{}`)}}},
+		"empty item ID":      {Sets: []ItemSet{{Coll: smColl, Params: schema.Params{"servingPlmnId": plmn}, Items: map[string][]byte{"": []byte(`{}`)}}}},
+		"not listable":       {Sets: []ItemSet{{Coll: authColl}}},
+	}
+	for name, d := range tests {
+		t.Run(name, func(t *testing.T) {
+			p, ta, _ := newTest(t)
+			if _, err := p.Create(context.Background(), supi, d); !errors.Is(err, ErrBadData) {
+				t.Fatalf("error = %v, want ErrBadData", err)
+			}
+			if ta.nextOwner != 10 || ta.Writes() != 0 {
+				t.Fatalf("bad data must be refused before AddOwner and writes (owner %d, writes %d)",
+					ta.nextOwner, ta.Writes())
+			}
+		})
+	}
+}
+
+func TestAddOwnerError(t *testing.T) {
+	p, ta, _ := newTest(t)
+	ta.addErr = fmt.Errorf("fake: %w", taconn.ErrUnavailable)
+	if _, err := p.Create(context.Background(), supi, sample()); !errors.Is(err, taconn.ErrUnavailable) {
+		t.Fatalf("error = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestPutReplacesItemSetAndKeepsOtherRecords(t *testing.T) {
+	p, ta, store := newTest(t)
+	ctx := context.Background()
+	s, err := p.Create(ctx, supi, sample())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Data the UDR wrote at runtime, and an old single smData record from before items.
+	runtime := tastore.Key{Owner: s.Owner, Category: schema.CatSubscriptionData, Name: "authStatus"}
+	if _, err := store.Put(ctx, runtime, "authStatus", []byte(`{"success":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	ta.SetRaw(taconn.Location{Owner: s.Owner, Category: schema.CatSubscriptionData, Key: "smData_20893"}, []byte(`{"old":true}`))
+	// Another PLMN whose ID starts with the same digits must not be touched.
+	other := tastore.Key{Owner: s.Owner, Category: schema.CatSubscriptionData, Name: "smData_208930/1-010203"}
+	if _, err := store.Put(ctx, other, "smData", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	d := Data{Sets: []ItemSet{{Coll: smColl, Params: schema.Params{"servingPlmnId": plmn},
+		Items: map[string][]byte{"1-112233": []byte(`{"new":true}`)}}}}
+	created, err := p.Put(ctx, supi, d)
+	if err != nil || created {
+		t.Fatalf("Put = (%v, %v), want (false, nil)", created, err)
+	}
+
+	items, err := s.Items(ctx, smColl, schema.Params{"servingPlmnId": plmn})
+	if err != nil || len(items) != 1 || string(items["1-112233"]) != `{"new":true}` {
+		t.Fatalf("Items after Put = %v, %v; want only the new slice", items, err)
+	}
+	for _, k := range []tastore.Key{runtime, other} {
+		if _, err := store.Get(ctx, k); err != nil {
+			t.Errorf("%s must stay: %v", k, err)
+		}
+	}
+	if _, err := s.Get(ctx, authColl, nil); err != nil {
+		t.Errorf("records not named in Put must stay: %v", err)
+	}
+}
+
+func TestPutCreatesMissingSubscriber(t *testing.T) {
+	p, _, _ := newTest(t)
+	created, err := p.Put(context.Background(), supi, sample())
+	if err != nil || !created {
+		t.Fatalf("Put = (%v, %v), want (true, nil)", created, err)
+	}
+}
+
+func TestDeleteClearsDataThenPhonebook(t *testing.T) {
+	p, ta, store := newTest(t)
+	ctx := context.Background()
+	s, err := p.Create(ctx, supi, sample())
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := tastore.Key{Owner: s.Owner, Category: schema.CatPolicyData, Name: "amPolicy"}
+	if _, err := store.Put(ctx, policy, "amPolicy", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	before := len(ta.order())
+
+	existed, err := p.Delete(ctx, supi)
+	if err != nil || !existed {
+		t.Fatalf("Delete = (%v, %v), want (true, nil)", existed, err)
+	}
+	order := ta.order()[before:]
+	if last := order[len(order)-1]; last != "1/0x10/ue-map/"+supi {
+		t.Fatalf("last write = %s, want the phonebook entry (all writes: %v)", last, order)
+	}
+	if len(order) != 6 { // auth, amData, 2 slices, amPolicy, phonebook
+		t.Errorf("delete wrote %d tombstones, want 6: %v", len(order), order)
+	}
+	if _, err := p.Lookup(ctx, supi); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Lookup after Delete error = %v, want ErrNotFound", err)
+	}
+	for _, cat := range schema.SubscriberCategories() {
+		if left, _ := store.List(ctx, s.Owner, cat, ""); len(left) != 0 {
+			t.Errorf("category %#02x still has %v", cat, left)
+		}
+	}
+
+	existed, err = p.Delete(ctx, supi)
+	if err != nil || existed {
+		t.Fatalf("second Delete = (%v, %v), want (false, nil)", existed, err)
+	}
+}
+
+func TestDeleteReportsTAError(t *testing.T) {
+	p, ta, _ := newTest(t)
+	ctx := context.Background()
+	if _, err := p.Create(ctx, supi, sample()); err != nil {
+		t.Fatal(err)
+	}
+	ta.SetErr(fmt.Errorf("fake: %w", taconn.ErrUnavailable))
+	if _, err := p.Delete(ctx, supi); !errors.Is(err, taconn.ErrUnavailable) {
+		t.Fatalf("error = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestList(t *testing.T) {
+	p, _, _ := newTest(t)
+	ctx := context.Background()
+	for _, s := range []string{"imsi-2", "imsi-1"} {
+		if _, err := p.Create(ctx, s, sample()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := p.List(ctx)
+	if err != nil || len(list) != 2 || list[0].SUPI != "imsi-1" {
+		t.Fatalf("List = (%+v, %v), want 2 sorted entries", list, err)
+	}
+}
