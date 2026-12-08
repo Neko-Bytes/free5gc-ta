@@ -1,0 +1,74 @@
+# The tasdk module, package by package
+
+Path: `free5gc/tasdk/`. Module: `github.com/Neko-Bytes/free5gc-ta/tasdk`.
+Read the packages from the bottom up, in this order.
+
+## pb — generated gRPC code
+
+- **Job:** Go types and client/server code for the TA's gRPC API.
+- **Made by:** `tasdk/pb/gen.sh` from `trust-anchor/trust-anchor-client/protos/trust_anchor.proto`.
+- **`pb/SOURCE`** records the TA commit and tool versions it was made from.
+- **Rule:** never edit `*.pb.go`. When the TA team changes the proto, run `gen.sh`, then the tests.
+- UDR's old `internal/ta` package uses these stubs too (see [udr.md](udr.md) for why).
+
+## taconn — one connection to the TA
+
+- **Job:** connect, identify the caller, give every call a deadline, and turn gRPC errors
+  into a few error kinds.
+- **Main parts:**
+  - `Config{Addr, Auth, CallTimeout}`, `Dial` (one attempt), `DialWithRetry` (keeps trying).
+  - `Conn.Read`, `Write`, `ListCategory`, `AddOwner`, `OwnerID`, `TaID`, `Close`.
+  - `Auth`: how the caller proves who it is. Today `LegacyAuth{OwnerID: 1}`: sends the owner ID
+    as `id-bin` metadata to the TA's plaintext listener. Later: an mTLS variant (phase 8).
+  - Error kinds: `ErrUnavailable`, `ErrDenied`, `ErrUnauthenticated`, `ErrInvalidArgument`,
+    `ErrNotFound`, `ErrInternal`, `ErrInvalidConfig`.
+- **Important rules:**
+  - A missing key is not an error: `Read` returns empty bytes.
+  - `Dial` checks at startup that the owner exists (`get_map`), so a wrong config fails early.
+  - `DialWithRetry` does not retry `ErrUnauthenticated` or `ErrInvalidConfig`: waiting cannot fix them.
+  - A `Conn` never changes after `Dial`, so it needs no lock.
+- **Tests:** `conn_test.go` runs a fake TA server in memory (`bufconn`); `errors_test.go`.
+
+## tastore — JSON records on top of raw bytes
+
+- **Job:** give the TA's bytes a meaning: records, "not found", deletion, safe updates.
+- **Main parts:**
+  - `Store` with `Get`, `Put` (returns *created*), `Delete` (returns *existed*), `List(prefix)`, `Update`.
+  - `Backend` interface below it: the real `*taconn.Conn` or the fake `*MemBackend`.
+  - The envelope: `{"tasdk":1,"t":type,"d":data}`; tombstone `{"tasdk":1,"del":true}`.
+- **Important rules:**
+  - `ErrNotFound` for: empty bytes, the old tombstones `""` and `null`, and the new tombstone.
+  - Values without the envelope (written by the old code) are returned unchanged.
+  - Errors from the TA are passed on, never turned into `ErrNotFound`.
+  - `Update` holds a lock for that one key during read-modify-write. Limit: only inside one process.
+  - `Delete` of a missing record writes nothing (every TA write stays in the audit log forever).
+- **Tests:** `envelope_test.go` (every accepted format), `store_test.go` (50 parallel updates lose nothing).
+
+## schema — where each kind of data lives
+
+- **Job:** one table that maps each UDR collection name to owner kind, category and key.
+- **Main parts:** `Lookup(coll)`, `Resource.Key(params)`, `Resource.ListPrefix(params)`, `PhonebookKey(supi)`.
+  The table itself is `table.go`.
+- **Important rules:**
+  - An unknown collection is an error, never a guessed key.
+  - Keys that the webconsole writes keep their old names (marked "same"), so existing subscribers
+    stay readable. Keys that were wrong before are marked "fixed".
+- **Tests:** `TestCoversAllUDRCollections` reads UDR's source code and fails if UDR uses a collection
+  the table does not know. This is the alarm when upstream free5gc adds a route.
+
+## directory — the phonebook
+
+- **Job:** map a subscriber (SUPI) to its TA owner.
+- **Main parts:** `Lookup`, `Register` (fails with `ErrExists` if present), `Remove`, `Forget`, `List`.
+  Stored value: `{"ownerId":7,"homeDid":""}`; the old bare number `7` is still readable.
+- **Important rules:**
+  - UDR only calls `Lookup`. Creating and removing subscribers is the webconsole's job.
+  - Cache in RAM for 30 s (configurable). Why a limit: the webconsole runs in another process and
+    may re-create a subscriber with a new owner.
+- **Tests:** `directory_test.go` (cache expiry with a fake clock, legacy values, parallel lookups).
+
+## interop — tests against a real TA
+
+- **Job:** check that the real TA behaves as tasdk assumes (5 tests).
+- Run only with `go test -tags=interop ./interop/` and a running TA (see [howto.md](howto.md)).
+- Each run leaves one new owner and a few values in category `0x7f` in the TA's audit log.
