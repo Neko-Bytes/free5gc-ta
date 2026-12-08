@@ -1,0 +1,207 @@
+package tastore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
+)
+
+var authKey = Key{Owner: 7, Category: 0x03, Name: "auth"}
+
+func newTestStore() (*Store, *MemBackend) {
+	b := NewMemBackend()
+	return New(b), b
+}
+
+func TestPutReportsCreatedThenReplaced(t *testing.T) {
+	s, _ := newTestStore()
+	ctx := context.Background()
+
+	created, err := s.Put(ctx, authKey, "authSubs", []byte(`{"n":1}`))
+	if err != nil || !created {
+		t.Fatalf("first Put = (%v, %v), want (true, nil)", created, err)
+	}
+	created, err = s.Put(ctx, authKey, "authSubs", []byte(`{"n":2}`))
+	if err != nil || created {
+		t.Fatalf("second Put = (%v, %v), want (false, nil)", created, err)
+	}
+	got, err := s.Get(ctx, authKey)
+	if err != nil || string(got) != `{"n":2}` {
+		t.Fatalf("Get = (%q, %v), want ({\"n\":2}, nil)", got, err)
+	}
+}
+
+func TestGetMissingIsNotFound(t *testing.T) {
+	s, _ := newTestStore()
+	if _, err := s.Get(context.Background(), authKey); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestDelete(t *testing.T) {
+	s, b := newTestStore()
+	ctx := context.Background()
+	if _, err := s.Put(ctx, authKey, "authSubs", []byte(`{}`)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	existed, err := s.Delete(ctx, authKey)
+	if err != nil || !existed {
+		t.Fatalf("Delete = (%v, %v), want (true, nil)", existed, err)
+	}
+	if _, err := s.Get(ctx, authKey); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get after Delete error = %v, want ErrNotFound", err)
+	}
+
+	// Deleting again must not write another audit-log entry.
+	writes := b.Writes()
+	existed, err = s.Delete(ctx, authKey)
+	if err != nil || existed {
+		t.Fatalf("second Delete = (%v, %v), want (false, nil)", existed, err)
+	}
+	if b.Writes() != writes {
+		t.Errorf("second Delete wrote to the TA")
+	}
+
+	// After a delete, a Put counts as created again.
+	created, err := s.Put(ctx, authKey, "authSubs", []byte(`{}`))
+	if err != nil || !created {
+		t.Fatalf("Put after Delete = (%v, %v), want (true, nil)", created, err)
+	}
+}
+
+func TestReadsLegacyData(t *testing.T) {
+	s, b := newTestStore()
+	ctx := context.Background()
+
+	// Written by today's code, without envelope.
+	b.SetRaw(authKey.location(), []byte(`{"sequenceNumber":"000000000001"}`))
+	got, err := s.Get(ctx, authKey)
+	if err != nil || string(got) != `{"sequenceNumber":"000000000001"}` {
+		t.Fatalf("Get legacy = (%q, %v)", got, err)
+	}
+
+	// Deleted by today's UDR (stores "").
+	b.SetRaw(authKey.location(), []byte(`""`))
+	if _, err := s.Get(ctx, authKey); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get legacy tombstone error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestBackendErrorIsNotNotFound(t *testing.T) {
+	s, b := newTestStore()
+	b.SetErr(fmt.Errorf("simulated: %w", taconn.ErrUnavailable))
+
+	_, err := s.Get(context.Background(), authKey)
+	if !errors.Is(err, taconn.ErrUnavailable) {
+		t.Fatalf("Get error = %v, want taconn.ErrUnavailable", err)
+	}
+	if errors.Is(err, ErrNotFound) {
+		t.Fatalf("a TA outage must never look like 'not found'")
+	}
+}
+
+func TestList(t *testing.T) {
+	s, b := newTestStore()
+	ctx := context.Background()
+	put := func(name, data string) {
+		t.Helper()
+		if _, err := s.Put(ctx, Key{Owner: 7, Category: 0x03, Name: name}, "x", []byte(data)); err != nil {
+			t.Fatalf("Put %s: %v", name, err)
+		}
+	}
+	put("smData_20893", `{"a":1}`)
+	put("smData_20893_gone", `{"a":2}`)
+	put("auth", `{"k":1}`)
+	if _, err := s.Delete(ctx, Key{Owner: 7, Category: 0x03, Name: "smData_20893_gone"}); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	b.SetRaw(taconn.Location{Owner: 7, Category: 0x03, Key: "smData_legacy"}, []byte(`{"a":3}`))
+
+	got, err := s.List(ctx, 7, 0x03, "smData_")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 2 || string(got["smData_20893"]) != `{"a":1}` || string(got["smData_legacy"]) != `{"a":3}` {
+		t.Errorf("List = %v, want smData_20893 and smData_legacy only", stringMap(got))
+	}
+}
+
+// Fifty goroutines each add 1. Without the per-key lock some increments would be lost.
+// Run with -race to also check for data races.
+func TestUpdateIsSerializedPerKey(t *testing.T) {
+	s, _ := newTestStore()
+	ctx := context.Background()
+	const n = 50
+
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for range n {
+		wg.Go(func() { // Go 1.25+: Add(1) + go + defer Done() in one call
+			_, _, err := s.Update(ctx, authKey, "counter", func(cur []byte) ([]byte, error) {
+				var c struct{ N int }
+				if cur != nil {
+					if err := json.Unmarshal(cur, &c); err != nil {
+						return nil, err
+					}
+				}
+				c.N++
+				return json.Marshal(c)
+			})
+			if err != nil {
+				errs <- err
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("Update: %v", err)
+	}
+
+	got, err := s.Get(ctx, authKey)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if string(got) != fmt.Sprintf(`{"N":%d}`, n) {
+		t.Errorf("counter = %s, want %d: updates were lost", got, n)
+	}
+	if size := s.locks.size(); size != 0 {
+		t.Errorf("%d lock entries left over, want 0", size)
+	}
+}
+
+func TestUpdateErrorWritesNothing(t *testing.T) {
+	s, b := newTestStore()
+	boom := errors.New("patch failed")
+	_, _, err := s.Update(context.Background(), authKey, "x", func([]byte) ([]byte, error) { return nil, boom })
+	if !errors.Is(err, boom) {
+		t.Fatalf("Update error = %v, want %v", err, boom)
+	}
+	if b.Writes() != 0 {
+		t.Errorf("Update wrote %d times after the function failed", b.Writes())
+	}
+}
+
+func TestPutRejectsInvalidJSON(t *testing.T) {
+	s, b := newTestStore()
+	if _, err := s.Put(context.Background(), authKey, "x", []byte("{nope")); !errors.Is(err, ErrBadValue) {
+		t.Fatalf("Put error = %v, want ErrBadValue", err)
+	}
+	if b.Writes() != 0 {
+		t.Errorf("invalid data was written")
+	}
+}
+
+func stringMap(m map[string][]byte) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = string(v)
+	}
+	return out
+}

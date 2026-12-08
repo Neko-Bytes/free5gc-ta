@@ -1,0 +1,179 @@
+package tastore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
+)
+
+// Backend is what Store needs from below: raw bytes in, raw bytes out.
+// *taconn.Conn and *MemBackend both have exactly these methods, so both satisfy it
+// automatically (Go has no "implements" keyword).
+type Backend interface {
+	Read(ctx context.Context, l taconn.Location) ([]byte, error)
+	Write(ctx context.Context, l taconn.Location, value []byte) error
+	ListCategory(ctx context.Context, owner uint64, category byte) (map[string][]byte, error)
+}
+
+// Compile-time checks: the build fails here if one of them stops matching Backend.
+var (
+	_ Backend = (*taconn.Conn)(nil)
+	_ Backend = (*MemBackend)(nil)
+)
+
+// Key addresses one record.
+type Key struct {
+	Owner    uint64
+	Category byte
+	Name     string
+}
+
+func (k Key) location() taconn.Location {
+	return taconn.Location{Owner: k.Owner, Category: k.Category, Key: k.Name}
+}
+
+func (k Key) String() string { return k.location().String() }
+
+// Store reads and writes JSON records. It is safe for use by many goroutines.
+type Store struct {
+	b     Backend
+	locks keyLocks
+}
+
+// New returns a Store on top of b.
+func New(b Backend) *Store {
+	return &Store{b: b}
+}
+
+// Get returns the record's JSON data, or an error that wraps ErrNotFound.
+// Errors from the backend (e.g. taconn.ErrUnavailable) are returned wrapped, so a
+// caller can tell "no data" from "TA down".
+func (s *Store) Get(ctx context.Context, k Key) ([]byte, error) {
+	raw, err := s.b.Read(ctx, k.location())
+	if err != nil {
+		return nil, fmt.Errorf("tastore get %s: %w", k, err)
+	}
+	data, err := decode(raw)
+	if err != nil {
+		return nil, fmt.Errorf("tastore get %s: %w", k, err)
+	}
+	return data, nil
+}
+
+// Put stores data (JSON) as a record of type typ. created is true if no record
+// existed before (Nudr: 201 Created instead of 200/204).
+func (s *Store) Put(ctx context.Context, k Key, typ string, data []byte) (created bool, err error) {
+	value, err := encodeRecord(typ, data)
+	if err != nil {
+		return false, fmt.Errorf("tastore put %s: %w", k, err)
+	}
+
+	unlock := s.locks.lock(k)
+	defer unlock()
+
+	existed, err := s.exists(ctx, k)
+	if err != nil {
+		return false, fmt.Errorf("tastore put %s: %w", k, err)
+	}
+	if err := s.b.Write(ctx, k.location(), value); err != nil {
+		return false, fmt.Errorf("tastore put %s: %w", k, err)
+	}
+	return !existed, nil
+}
+
+// Delete writes a tombstone. existed is false if there was nothing to delete; then
+// nothing is written (every TA write is a permanent audit-log entry).
+func (s *Store) Delete(ctx context.Context, k Key) (existed bool, err error) {
+	unlock := s.locks.lock(k)
+	defer unlock()
+
+	existed, err = s.exists(ctx, k)
+	if err != nil || !existed {
+		if err != nil {
+			err = fmt.Errorf("tastore delete %s: %w", k, err)
+		}
+		return false, err
+	}
+	if err := s.b.Write(ctx, k.location(), encodeTombstone()); err != nil {
+		return true, fmt.Errorf("tastore delete %s: %w", k, err)
+	}
+	return true, nil
+}
+
+// List returns the records of one category whose key starts with prefix ("" = all),
+// as key -> JSON data. Deleted records are left out.
+func (s *Store) List(ctx context.Context, owner uint64, category byte, prefix string) (map[string][]byte, error) {
+	entries, err := s.b.ListCategory(ctx, owner, category)
+	if err != nil {
+		return nil, fmt.Errorf("tastore list owner=%d cat=%#02x: %w", owner, category, err)
+	}
+	out := make(map[string][]byte)
+	for name, raw := range entries {
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		data, err := decode(raw)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("tastore list owner=%d cat=%#02x key=%q: %w", owner, category, name, err)
+		}
+		out[name] = data
+	}
+	return out, nil
+}
+
+// UpdateFunc gets the current JSON data (nil if the record does not exist) and returns
+// the new JSON data. Returning an error cancels the update; nothing is written.
+type UpdateFunc func(current []byte) (updated []byte, err error)
+
+// Update is a read-modify-write that holds the key's lock the whole time, so two
+// updates of the same key in this process cannot lose each other's change
+// (e.g. two parallel SQN patches). It returns the data before and after.
+func (s *Store) Update(ctx context.Context, k Key, typ string, fn UpdateFunc) (before, after []byte, err error) {
+	unlock := s.locks.lock(k)
+	defer unlock()
+
+	raw, err := s.b.Read(ctx, k.location())
+	if err != nil {
+		return nil, nil, fmt.Errorf("tastore update %s: %w", k, err)
+	}
+	before, err = decode(raw)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, nil, fmt.Errorf("tastore update %s: %w", k, err)
+	}
+
+	after, err = fn(before)
+	if err != nil {
+		return nil, nil, fmt.Errorf("tastore update %s: %w", k, err)
+	}
+	value, err := encodeRecord(typ, after)
+	if err != nil {
+		return nil, nil, fmt.Errorf("tastore update %s: %w", k, err)
+	}
+	if err := s.b.Write(ctx, k.location(), value); err != nil {
+		return nil, nil, fmt.Errorf("tastore update %s: %w", k, err)
+	}
+	return before, after, nil
+}
+
+// exists reads k and reports whether it holds a live record.
+func (s *Store) exists(ctx context.Context, k Key) (bool, error) {
+	raw, err := s.b.Read(ctx, k.location())
+	if err != nil {
+		return false, err
+	}
+	_, err = decode(raw)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, ErrNotFound):
+		return false, nil
+	default:
+		return false, err
+	}
+}
