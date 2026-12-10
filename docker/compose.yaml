@@ -1,5 +1,5 @@
-# Container lab (PLAN.md phase 8, decisions D29): upstream free5gc-compose, unchanged, plus our UDR and
-# webui on the trust anchor (TA). Needs, next to this repo:
+# Container lab (PLAN.md phase 8, decisions D29): upstream free5gc-compose, unchanged, plus our UDR,
+# PCF (decisions D36) and webui on the trust anchor (TA). Needs, next to this repo:
 #   ../free5gc-compose at 887b9a1 (images v4.2.3 = our submodules)
 #   the TA's compose project running (network trust-anchor_monitoring, service trust-anchor)
 # Run from this folder: docker compose up -d   (docs/ta-integration/container-lab.md)
@@ -31,6 +31,25 @@ services:
         COMMIT_HASH: ${UDR_COMMIT:-dev}
     volumes:
       - ./config/udrcfg.yaml:/free5gc/config/udrcfg.yaml
+    networks:
+      ta: {}
+
+  free5gc-pcf:
+    image: tasdk-lab/pcf:dev
+    pull_policy: build
+    build:
+      context: ../NFs/pcf
+      dockerfile: ../../docker/Dockerfile
+      target: pcf
+      additional_contexts:
+        tasdk: ../tasdk
+      args:
+        SRC: NFs/pcf
+        MAIN: ./cmd
+        BIN: pcf
+        COMMIT_HASH: ${PCF_COMMIT:-dev}
+    volumes:
+      - ./config/pcfcfg.yaml:/free5gc/config/pcfcfg.yaml
     networks:
       ta: {}
 

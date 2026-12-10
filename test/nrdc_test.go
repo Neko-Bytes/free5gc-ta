@@ -897,7 +897,8 @@ func waitForGTPEndMarker(t *testing.T, MupfConn *net.UDPConn, SupfConn *net.UDPC
 		recvMsg := make([]byte, 2048)
 		n, err := MupfConn.Read(recvMsg)
 		if err != nil {
-			t.Fatalf("Failed to read from MupfConn: %+v", err)
+			t.Errorf("Failed to read from MupfConn: %+v", err) // Fatalf must not run outside the test goroutine
+			return
 		}
 		assert.Equal(t, []byte{0x30, 0xfe, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}, recvMsg[:n])
 	}()
@@ -908,7 +909,8 @@ func waitForGTPEndMarker(t *testing.T, MupfConn *net.UDPConn, SupfConn *net.UDPC
 		recvMsg := make([]byte, 2048)
 		n, err := SupfConn.Read(recvMsg)
 		if err != nil {
-			t.Fatalf("Failed to read from SupfConn: %+v", err)
+			t.Errorf("Failed to read from SupfConn: %+v", err)
+			return
 		}
 		assert.Equal(t, []byte{0x30, 0xfe, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02}, recvMsg[:n])
 	}()

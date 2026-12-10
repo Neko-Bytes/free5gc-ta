@@ -828,6 +828,12 @@ func pcfConfig() error {
 				Url:  "mongodb://localhost:27017",
 			},
 			Locality: "area1",
+			TrustAnchor: &pcf_factory.TrustAnchorConfig{
+				Addr:    TaAddr,
+				OwnerID: TaOwnerID,
+				// Off: the tests delete and re-create the same SUPI as a new TA owner.
+				PhonebookCacheTTL: -1,
+			},
 		},
 		Logger: &pcf_factory.Logger{
 			Enable:       true,

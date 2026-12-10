@@ -10,8 +10,8 @@ PLAN.md phase 8, decisions D29. Status: files written, **not built or run yet** 
 | UDR, webui | our fork: `docker/Dockerfile` (upstream v4.2.3 image + our binary; webui also our frontend) | `privnet` + `trust-anchor_monitoring` |
 | Trust anchor | `trust-anchor/docker-compose.yml` (its own project) | `trust-anchor_monitoring` |
 
-MongoDB stays: PCF and CHF read flow rules, QoS flows and charging data from it, and the webui still
-writes them there (PLAN.md phase 6, open item).
+MongoDB stays, but holds no provisioned subscriber data any more (PLAN.md phase 10): PCF's per-session
+charging rows (read by CHF) and the webui's users, tenants and profiles.
 
 ## Files
 
@@ -46,12 +46,17 @@ cd ~/dfki/trust-anchor && docker compose up -d          # the TA; creates trust-
 cd ~/dfki/free5gc/docker
 docker compose config --quiet                           # merge check, needs no daemon
 UDR_COMMIT=$(git -C ../NFs/udr rev-parse --short=8 HEAD) \
+PCF_COMMIT=$(git -C ../NFs/pcf rev-parse --short=8 HEAD) \
 WEBUI_COMMIT=$(git -C ../webconsole rev-parse --short=8 HEAD) \
 docker compose up -d --build
 docker compose logs free5gc-udr | grep -E 'version|tasdk'   # expect our commit, then "[tasdk] connected"
 ```
-`pull_policy: build`: every `up` rebuilds our two images from the working tree (Go and yarn caches keep
-it fast). The start banner shows `tasdk-lab` and the commit given in `UDR_COMMIT` / `WEBUI_COMMIT`.
+`pull_policy: build`: every `up` rebuilds our three images (UDR, PCF, webui) from the working tree (Go
+and yarn caches keep it fast). The start banner shows `tasdk-lab` and the commit given in `UDR_COMMIT` /
+`PCF_COMMIT` / `WEBUI_COMMIT`. PCF reads flow rules, QoS flows and charging data from the TA
+([pcf.md](pcf.md)); CHF stays the upstream image (it reads only PCF's per-session rows in MongoDB).
+Subscribers that exist only in an old MongoDB volume: copy them once with the webui binary's
+`--migrate-mongo-to-ta` ([webconsole.md](webconsole.md)).
 
 ## UE
 

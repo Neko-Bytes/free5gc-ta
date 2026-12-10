@@ -90,7 +90,7 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 - [ ] Known, not changed (handler code untouched): some handlers log a failed PUT and still answer 204
       (e.g. `processor/amf3_gpp_access_registration_document.go:50-54`). Fix later in the handlers if needed.
       Seen on the real TA: PUT authentication-status for an unknown SUPI → 204 (`processor/authentication_status_document.go:27-31`).
-- [ ] Known limit: identity lookup by GPSI does not work (the phonebook is keyed by SUPI)
+- [x] ~~Known limit: identity lookup by GPSI does not work~~ Fixed in phase 10: GPSI index (decisions D34)
 - [ ] Known limit: delete + re-create of a SUPI within the UDR phonebook cache TTL (decisions D24)
 
 ### Phase 6: webconsole on tasdk (`provision`)
@@ -100,8 +100,8 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
       errors answer 409 / 400 / 503 / 500; background connect; one smData item per slice
 - [x] Category move (TA guide step 4) via the schema table: nothing in category 0 any more
 - [x] Run against the real TA (step 6c): webconsole POST/PUT/DELETE, UDR reads the result (LOG.md)
-- [ ] Map which Mongo collections are subscriber data before removing the dual write
-      (known so far: PCF and CHF read flow rules, QoS flows, charging data from MongoDB directly)
+- [x] Map which Mongo collections are subscriber data before removing the dual write: done in phase 10
+      (table there; decisions D36, D37)
 
 ### Phase 7: clean-up and core-level checks
 - [x] Delete old `ta/`, `ta-pb/`, `tadb/` in UDR and webconsole (webconsole: phase 6; UDR: phase 7)
@@ -130,6 +130,34 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 
 - [x] Code review fixes (tasdk, UDR, webconsole; LOG.md 2026-12-10, decisions D30-D33)
 
+### Phase 10: subscriber data out of MongoDB (decisions D34-D37)
+Done before phase 8, so that the container lab tests the final data path. Numbered 10 because phases
+8 and 9 were already named in D29.
+
+What used MongoDB, and where it is now (verified in the code, LOG.md 2026-12-10):
+
+| Data | Reader | Before | Now |
+|---|---|---|---|
+| authentication, amData, smData, smfSel, AM/SM policy | UDR (→ UDM, AUSF, PCF) | TA (phase 5) + webconsole MongoDB copy | TA only |
+| flow rules, QoS flows, provisioned charging data | PCF directly | MongoDB | TA (`tasdk/policydata`, D36) |
+| per-session charging rows (`ratingGroup`, quota) | PCF writes, CHF reads/updates | MongoDB | MongoDB (volatile, D36) |
+| GPSI → SUPI map (`identityData`) | webconsole, UDR identity data | MongoDB | TA index + record (D34) |
+| tenant of a subscriber | webconsole list | MongoDB `amData.tenantId` | TA record (D35) |
+| users, tenants, profiles | webconsole | MongoDB | MongoDB (must be erasable, D37) |
+
+- [x] 10a. tasdk: GPSI index (`directory/gpsi.go`), `provision` keeps identity record and index in step
+      (`Data.GPSI`), `provision.Patch` (merge under the per-SUPI lock), `policydata`, schema `webconsole.tenant`
+- [x] 10b. UDR: identity data by GPSI through the index
+- [x] 10c. Webconsole: TA only; MongoDB subscriber code commented out (`[MONGO REMOVED]`); tenant record;
+      PATCH merges (RFC 7396) as MongoDB did; static IP check and charging list from the TA;
+      unknown subscriber → 404
+- [x] 10d. Webconsole: one-off migration `--migrate-mongo-to-ta [--dry-run]` with markers
+- [x] 10e. PCF: `internal/tadata`, `trustAnchor` config (required), connect before NRF; five reads switched;
+      submodule now on the fork (`submodule-pcf-ta-sdk`)
+- [x] 10f. Test harness and configs: `config/pcfcfg.yaml`, `test/nfs_setup.go`, container lab (PCF image)
+- [ ] 10g. Run the migration against a real MongoDB + TA (needs both running; not done)
+- [ ] 10h. End to end in the lab (phase 8e): PDU session gets its QoS and flow rules from the TA
+
 ### Phase 8: container lab (decisions D29)
 Goal: the core, the TA, a gNB and a UE as containers; one UE registers, gets a PDU session and pings
 through the UPF, with UDR and the webconsole on the TA. This replaces `test.sh` as the end-to-end proof.
@@ -154,7 +182,7 @@ then all relative paths resolve from the base folder, and our config mount silen
       Proves the host (Docker without sudo, `sctp`, `gtp5g` version for the v4.2.3 UPF) before our changes.
       Blocked on the user: Docker needs sudo here (`permission denied` on the socket). Also pin
       `ueransim` (`:latest`) by digest once pulled.
-- [ ] 8b. **Written, not built** (`docker/Dockerfile`, targets `udr`, `webui`). Images from our fork: `docker/Dockerfile.udr`, `Dockerfile.webui` (multi-stage; build context =
+- [ ] 8b. **Written, not built** (`docker/Dockerfile`, targets `udr`, `pcf`, `webui`). Images from our fork: `docker/Dockerfile.udr`, `Dockerfile.webui` (multi-stage; build context =
       free5gc root, because of the `replace => ../../tasdk` lines; runtime layout as in free5gc-compose
       `nf_udr/Dockerfile`: binary in `/free5gc`, configs in `/free5gc/config`). Check: the UDR start
       banner shows our commit. Done as: upstream image v4.2.3 as base, our binary on top; webui also gets
@@ -163,8 +191,8 @@ then all relative paths resolve from the base folder, and our config mount silen
 - [x] 8c. `docker/compose.yaml` (merge checked with `docker compose config`, LOG.md 2026-12-10): include the base; override `free5gc-udr` and the webui (image + config);
       `config/udrcfg.yaml` = the free5gc-compose file with `dbConnectorType: trust-anchor` and the
       `trustAnchor` section. Check with `docker compose config`: our images, our config mounts, the
-      other NFs unchanged. MongoDB stays (PCF and CHF read flow rules, QoS flows and charging data from it).
-- [ ] 8d. TA reachability: UDR and webui join the TA's Docker network (`trust-anchor_monitoring`,
+      other NFs unchanged. MongoDB stays (since phase 10 only for PCF/CHF per-session charging rows and the webui's users).
+- [ ] 8d. TA reachability: UDR, PCF and webui join the TA's Docker network (`trust-anchor_monitoring`,
       from `trust-anchor/docker-compose.yml`, service `trust-anchor`, port 9000) as an external network;
       `trustAnchor.addr: trust-anchor:9000`. The legacy listener has no authentication: do not publish it
       beyond `127.0.0.1` on the host (its default `TA_LEGACY_BIND`). Check: UDR logs `[tasdk] connected`
@@ -196,6 +224,7 @@ not import it (`notes/tandem.md`).
    independent implementation. History: D18 (2026-12-08, no access), LOG.md 2026-12-10. Facts: `notes/tandem.md`.
 2. Final module path (matters only when the `replace` lines go away).
 3. Should volatile context (AMF/SMF registrations, SQN) live in TA? A schema-table choice; settle before phase 9.
+   Settled for charging sessions: they stay in MongoDB (decisions D36). Still open for UDR's context data.
 
 ## To remember (not planned yet, needs research)
 - Container lab: now phase 8. Still unplanned from that note: a provisioning CLI for seeding without the

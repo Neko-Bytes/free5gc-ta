@@ -1,16 +1,21 @@
-# What changed in the webconsole (phase 6)
+# What changed in the webconsole (phases 6 and 10)
 
-The webconsole creates, changes and deletes subscribers. It now does this in the TA through
-`tasdk/provision`. MongoDB stays a second copy (see "Why MongoDB stays").
+The webconsole creates, changes and deletes subscribers. Since phase 10 it does this **in the TA
+only**, through `tasdk/provision` (decisions D37). The MongoDB code for subscriber data is commented
+out (`[MONGO REMOVED]`), not deleted. MongoDB still holds the webconsole's own data (see "What
+MongoDB still holds").
 
 ## Files
 
 | File (in `free5gc/webconsole/backend/`) | What |
 |---|---|
-| `WebUI/ta_subscriber.go` | Subscriber ↔ TA: build records from the UI data, read them back, map errors to HTTP |
-| `WebUI/api_webui.go` | The subscriber handlers call the TA **before** MongoDB, and stop on a TA error |
-| `webui_service/trust_anchor.go` | Connect to the TA in the background at start; close at stop |
-| `factory/config.go` | `trustAnchor.ownerId` and `trustAnchor.callTimeout` (both optional) |
+| `WebUI/ta_subscriber.go` | Subscriber ↔ TA: build records from the UI data, read them back, list, tenant, GPSI, map errors to HTTP |
+| `WebUI/api_webui.go` | The subscriber handlers use the TA only; the MongoDB calls are commented out |
+| `WebUI/api_verify.go`, `WebUI/api_charging.go` | Static IP check and charging list read the TA |
+| `WebUI/ta_migrate.go`, `WebUI/mongo_legacy.go` | One-off copy of MongoDB-only subscribers into the TA |
+| `webui_service/trust_anchor.go` | Connect to the TA in the background at start; close at stop; the migration command |
+| `server.go` (one level up) | Flags `--migrate-mongo-to-ta` and `--dry-run` |
+| `factory/config.go` | `trustAnchor.ownerId` and `trustAnchor.callTimeout` (both optional); `mongodb` required |
 | `ta/`, `ta-pb/` | **deleted** (old client and old stubs; two stub copies would panic at start) |
 
 ## What is stored where
@@ -24,6 +29,12 @@ The webconsole creates, changes and deletes subscribers. It now does this in the
 | SMF selection data | `...smfSelectionSubscriptionData` | `smfSelData_<plmn>` | 3 |
 | AM policy, SM policy | `policyData.ues.amData`, `.smData` | `amPolicy`, `smPolicy` | 4 |
 | flow rules, QoS flows, charging data | `policyData.ues.flowRule`, ... | `flowRules_<plmn>`, ... | 4 |
+| GPSI of the subscriber (identity data) | `subscriptionData.identityData` | `identityData` = `{"ueId","gpsi"}` | 3 |
+| tenant of the subscriber (D35) | `webconsole.tenant` | `tenant` = `{"tenantId"}` | 3 |
+| GPSI index, GPSI → SUPI (D34) | core owner, next to the phonebook | `gpsi-map/<GPSI>` | 0x10 |
+
+`provision` writes the identity record and the GPSI index together (`Data.GPSI`): the UI cannot
+change one without the other. The GPSI is the first `msisdn-` entry of `amData.gpsis`, as before.
 
 SM policy DNN keys are stored with `.` replaced by `_` (as in MongoDB, as the UDR expects).
 The UI gets them back with `.`.
@@ -32,41 +43,70 @@ The UI gets them back with `.`.
 
 | Request | TA step | On TA error |
 |---|---|---|
-| `POST /api/subscriber/:ueId/:plmn[/:n]` | `provision.Create` (fails if it exists) | 409 exists, 400 bad data, 503 not connected, 500 other. MongoDB is not written, the GPSI map included. |
-| `PUT /api/subscriber/:ueId/:plmn` | `provision.Put` (creates if missing; removed slices are deleted) | same |
-| `PATCH ...` | `provision.Put` of the records the MongoDB PATCH changes; flow rules, QoS flows, charging data stay (`TaPatchSubscriber`) | same; the TA step runs before the first MongoDB write |
-| `DELETE /api/subscriber/:ueId/:plmn` | `provision.Delete` | MongoDB is not changed, so a retry sees the same state |
-| `DELETE /api/subscriber` (several) | per subscriber: `provision.Delete`, then its MongoDB rows | stops at the first error; the subscribers before it are gone from both stores |
-| `GET /api/subscriber/:ueId/:plmn` | read from the TA | not in TA or TA error: MongoDB (error is logged) |
-| `GET /api/subscriber` | TA rows, filtered by the tenant in MongoDB (D30), plus MongoDB rows not in the TA | MongoDB error: 500 (cannot filter by tenant) |
+| `POST /api/subscriber/:ueId/:plmn[/:n]` | `provision.Create` with GPSI and the creator's tenant | 409 exists (any tenant), 400 bad data or `duplicate gpsi`, 503 not connected, 500 other |
+| `PUT /api/subscriber/:ueId/:plmn` | `provision.Put` (creates if missing; removed slices are deleted; GPSI moved; tenant kept) | same |
+| `PATCH ...` | `provision.Patch`: RFC 7396 merge into the stored records, as MongoDB's `RestfulAPIMergePatch` did; slices replaced; GPSI and tenant unchanged; unknown subscriber → 404 | same |
+| `DELETE /api/subscriber/:ueId/:plmn` | `provision.Delete` (all PLMNs, D31; GPSI freed) | nothing changed, a retry sees the same state |
+| `DELETE /api/subscriber` (several) | `provision.Delete` for each | stops at the first error; the ones before it are gone |
+| `GET /api/subscriber/:ueId/:plmn` | read from the TA; a GPSI is turned into the SUPI through the GPSI index | not in TA: **404** (was: 200 with empty data from MongoDB) |
+| `GET /api/subscriber` | TA rows, filtered by the tenant record (D35) | 500/503 |
+| `POST /api/verify-staticip` | the other subscribers' slices from the TA (reads every subscriber) | 500 |
+| `GET /api/charging-data/:method` | provisioned charging data from the TA, MongoDB shape (`tasdk/policydata`) | 500/503 |
 
 Error answers carry a short cause (`trust anchor error`, `trust anchor not connected`, the input
-problem, or `<ueId> already exists`), never internal error text. Logs name the route and the owner,
-never the SUPI.
+problem, `duplicate gpsi`, or `<ueId> already exists`), never internal error text. Logs name the
+route and the owner, never the SUPI.
+
+## Moving old subscribers (once)
+
+Subscribers created before the TA exist only in MongoDB. The core cannot use them (UDR and PCF read
+the TA only), and the UI no longer shows them. Copy them once:
+
+```
+cd free5gc/webconsole && go run . -c config/webuicfg.yaml --migrate-mongo-to-ta --dry-run   # report only
+cd free5gc/webconsole && go run . -c config/webuicfg.yaml --migrate-mongo-to-ta             # copy
+```
+
+- A subscriber that is in the TA already is skipped (the TA is the newer copy).
+- All PLMN rows of one subscriber are copied together, with its tenant and GPSI.
+- Each copied row gets a marker in MongoDB (`webconsole.taMigration`). A later run skips every row of a
+  marked subscriber, so a subscriber deleted in the TA after the migration does not come back.
+- MongoDB rows are not changed or deleted (backup).
+- Each copy is a permanent TA write (an owner and its records): run `--dry-run` first.
 
 ## Start-up
 
-`startTrustAnchor` connects in the background and retries every 2 s. The UI works at once (MongoDB);
-until the TA is connected, subscriber changes answer **503**. Log lines: `[TA] connecting ...`,
+`startTrustAnchor` connects in the background and retries every 2 s. Login works at once (MongoDB);
+until the TA is connected, every subscriber request answers **503**. Log lines: `[TA] connecting ...`,
 `[TA] trust anchor not reachable yet (attempt N)`, `[TA] connected to trust anchor ... as owner 1`.
 
-## Why MongoDB stays (for now)
+## What MongoDB still holds
 
-- PCF and CHF read flow rules, QoS flows and charging data from MongoDB directly, not through the UDR.
-- Subscribers created before the TA exist only in MongoDB. The UI reads them from there, and a
-  PUT copies them into the TA.
+- The webconsole's own data: logins (`userData`, with bcrypt password hashes), tenants (`tenantData`),
+  profiles (`profileData`). Not in the TA on purpose: the TA keeps every old version for ever, and a
+  deleted user or an old password hash must be erasable (decisions D37).
+- PCF's per-session copies of charging data (`policyData.ues.chargingData` rows with a `ratingGroup`),
+  which CHF reads and updates on every credit request; the charging record page reads them
+  (`GetChargingRecord`). See [pcf.md](pcf.md).
+- The migration markers (`webconsole.taMigration`) and the old subscriber rows (backup, read by the
+  migration only).
 
 ## Known limits
 
-- Tenants live in MongoDB only (D30). A TA subscriber without a MongoDB `amData` row (e.g. written by
-  another tool) is listed for admins only.
 - DELETE of one PLMN deletes the whole subscriber in the TA (all PLMNs). Upstream's MongoDB delete also
-  removes the PLMN-independent data (authentication, policy, GPSI map), so the subscriber is gone in
+  removed the PLMN-independent data (authentication, policy, GPSI map), so the subscriber was gone in
   effect there too (D31).
 - POST of several subscribers (`/:n`) stops at the first failure; the subscribers before it stay
-  (upstream behaviour; each one is complete in both stores).
-- `provision` serializes writes per SUPI inside one webconsole process only.
-- The MongoDB checks that run before the TA step (duplicate GPSI, "already exists" for a tenant)
-  still use MongoDB data only.
-- Upstream: `GET /api/subscriber/:ueId/:plmn` for an unknown subscriber answers 200 with empty data
-  (MongoDB fallback without a "not found" check).
+  (upstream behaviour). Upstream also gives all of them the same GPSI, so the second one is refused
+  with `duplicate gpsi` when a GPSI is set.
+- `provision` serializes writes per SUPI (and the GPSI index per GPSI) inside one webconsole process
+  only. Two webconsoles could still race.
+- A failed Create after the GPSI was claimed leaves the GPSI reserved for that SUPI until a retry of
+  the same SUPI succeeds.
+- Changing the quota of a running session ("recharge", `sendRechargeNotification`) is not wired to the
+  TA path. Upstream's PUT deleted the session rows before it looked for them, so it did not fire there
+  either.
+- A tenant user sees only subscribers with a tenant record; subscribers written by `PUT` (no tenant)
+  or by other tools are listed for admins only.
+- The list, the static IP check and the charging list read every subscriber from the TA: fine for a
+  lab, slow for many thousands of subscribers.

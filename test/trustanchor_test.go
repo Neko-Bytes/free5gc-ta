@@ -37,7 +37,7 @@ func TestUeTaData(t *testing.T) {
 	ue.AuthenticationSubs = GetEAPAKAPrimeAuthSubscription("8baf473f2f8fd09487cccbd7097c6862",
 		"8e27b6af0e692e750f32667a3b14605d", "")
 	ctx := context.Background()
-	if err := webui.TaSaveSubscriber(ctx, ue.Supi, plmn, ueSubsData(ue, plmn), false); err != nil {
+	if err := webui.TaSaveSubscriber(ctx, ue.Supi, plmn, ueSubsData(ue, plmn), false, ""); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
@@ -88,7 +88,7 @@ func TestUeTaData(t *testing.T) {
 	if _, err := p.Lookup(ctx, ue.Supi); err == nil {
 		t.Fatal("subscriber still in the phonebook after delete")
 	}
-	if err := webui.TaSaveSubscriber(ctx, ue.Supi, plmn, ueSubsData(ue, plmn), false); err != nil {
+	if err := webui.TaSaveSubscriber(ctx, ue.Supi, plmn, ueSubsData(ue, plmn), false, ""); err != nil {
 		t.Fatalf("re-seed: %v", err)
 	}
 	if s2, err := p.Lookup(ctx, ue.Supi); err != nil || s2.Owner == s.Owner {

@@ -87,7 +87,7 @@ func InsertUeToTA(t *testing.T, ue *RanUeContext, servingPlmnId string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), taSeedTimeout)
 	defer cancel()
-	if err := webui.TaSaveSubscriber(ctx, ue.Supi, servingPlmnId, ueSubsData(ue, servingPlmnId), false); err != nil {
+	if err := webui.TaSaveSubscriber(ctx, ue.Supi, servingPlmnId, ueSubsData(ue, servingPlmnId), false, ""); err != nil {
 		t.Fatalf("InsertUeToTA %s: %v", ue.Supi, err)
 	}
 }

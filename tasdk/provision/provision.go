@@ -9,8 +9,14 @@
 //	        The subscriber becomes visible to the UDR only when its data is complete.
 //	        If a step fails, the new owner stays in the TA without a phonebook entry:
 //	        invisible, but not reusable (the TA cannot delete owners).
-//	Delete: clear all data -> phonebook entry LAST (same order as the TA guide, step 2).
-//	        If a step fails, the entry still points to the owner, so a retry can finish.
+//	Delete: GPSI index entry -> clear all data -> phonebook entry LAST (same order as
+//	        the TA guide, step 2). If a step fails, the entry still points to the owner,
+//	        so a retry can finish.
+//
+// The GPSI (Data.GPSI) is kept in two places that must agree: the subscriber's
+// identityData record and the GPSI index (directory). Create and Put claim the GPSI in
+// the index BEFORE any data write, so a GPSI of another subscriber costs no owner and
+// writes nothing; Put releases an old GPSI only AFTER the new data is written.
 //
 // Every error is returned. The caller (an HTTP handler) must report it to the user.
 package provision
@@ -41,7 +47,18 @@ var (
 	// collection, missing key parameter, not subscriber data, invalid JSON).
 	// Nothing is written in that case.
 	ErrBadData = errors.New("provision: bad data")
+	// ErrGPSITaken: the GPSI belongs to another subscriber. Nothing is written.
+	ErrGPSITaken = directory.ErrGPSITaken
 )
+
+// identityColl holds {"ueId": SUPI, "gpsi": GPSI}, the record UDR serves as identity
+// data (TS 29.505 IdentityData) and the webconsole wrote to MongoDB before.
+const identityColl = "subscriptionData.identityData"
+
+type identity struct {
+	UeID string `json:"ueId"`
+	GPSI string `json:"gpsi"`
+}
 
 // DefaultLinkWait is how long Create retries refused writes after AddOwner. The TA
 // builds the admin's links to a new owner in the background (TA guide, step 2).
@@ -68,6 +85,9 @@ type ItemSet struct {
 type Data struct {
 	Records []Record
 	Sets    []ItemSet
+	// GPSI of the subscriber, e.g. "msisdn-0900000000". nil: keep the stored one (Put)
+	// or none (Create). "": the subscriber has no GPSI (Put removes a stored one).
+	GPSI *string
 }
 
 // OwnerAdder creates TA owners. *taconn.Conn implements it.
@@ -156,8 +176,17 @@ func (p *Provisioner) create(ctx context.Context, supi string, d Data) (Subscrib
 	if err := checkSUPI(supi); err != nil {
 		return Subscriber{}, fmt.Errorf("provision create: %w", err)
 	}
+	gpsi := ""
+	if d.GPSI != nil && *d.GPSI != "" {
+		gpsi = *d.GPSI
+		// The full slice expression copies on append: the caller's Records stay unchanged.
+		d.Records = append(d.Records[:len(d.Records):len(d.Records)], identityRecord(supi, gpsi))
+	}
 	plan, err := makePlan(d)
 	if err != nil {
+		return Subscriber{}, fmt.Errorf("provision create: %w", err)
+	}
+	if err := p.checkGPSIFree(ctx, gpsi, supi); err != nil {
 		return Subscriber{}, fmt.Errorf("provision create: %w", err)
 	}
 	// Check first, so that a duplicate does not cost a new (permanent) owner.
@@ -171,6 +200,11 @@ func (p *Provisioner) create(ctx context.Context, supi string, d Data) (Subscrib
 	owner, err := p.owners.AddOwner(ctx)
 	if err != nil {
 		return Subscriber{}, fmt.Errorf("provision create: add owner: %w", err)
+	}
+	if gpsi != "" {
+		if err := p.dir.RegisterGPSI(ctx, gpsi, supi); err != nil {
+			return Subscriber{}, fmt.Errorf("provision create (owner %d, not registered): %w", owner, err)
+		}
 	}
 	if err := p.apply(ctx, owner, plan, time.Now().Add(p.linkWait)); err != nil {
 		return Subscriber{}, fmt.Errorf("provision create (owner %d, not registered): %w", owner, err)
@@ -188,8 +222,7 @@ func (p *Provisioner) create(ctx context.Context, supi string, d Data) (Subscrib
 func (p *Provisioner) Put(ctx context.Context, supi string, d Data) (created bool, err error) {
 	unlock := p.bySUPI.Lock(supi)
 	defer unlock()
-	plan, err := makePlan(d)
-	if err != nil {
+	if _, err := makePlan(d); err != nil {
 		return false, fmt.Errorf("provision put: %w", err)
 	}
 	s, err := p.Lookup(ctx, supi)
@@ -202,10 +235,153 @@ func (p *Provisioner) Put(ctx context.Context, supi string, d Data) (created boo
 	if err != nil {
 		return false, fmt.Errorf("provision put: %w", err)
 	}
-	if err := p.apply(ctx, s.Owner, plan, time.Time{}); err != nil {
-		return false, fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
+	if d.GPSI == nil {
+		plan, _ := makePlan(d) // checked above
+		if err := p.apply(ctx, s.Owner, plan, time.Time{}); err != nil {
+			return false, fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
+		}
+		return false, nil
 	}
-	return false, nil
+	return false, p.putWithGPSI(ctx, s, d)
+}
+
+// MergeFunc merges patch into the stored JSON record current (nil if there is none),
+// e.g. an RFC 7396 JSON merge patch.
+type MergeFunc func(current, patch []byte) ([]byte, error)
+
+// Patch merges each record of d into the stored one with merge, and replaces the item
+// sets as Put does. It holds the same per-SUPI lock as Put, so a parallel Put cannot
+// slip in between read and write. The subscriber must exist (ErrNotFound). d.GPSI must
+// be nil: a patch does not change the identity.
+func (p *Provisioner) Patch(ctx context.Context, supi string, d Data, merge MergeFunc) error {
+	unlock := p.bySUPI.Lock(supi)
+	defer unlock()
+	if d.GPSI != nil {
+		return fmt.Errorf("provision patch: %w: the GPSI cannot be patched", ErrBadData)
+	}
+	if _, err := makePlan(d); err != nil {
+		return fmt.Errorf("provision patch: %w", err)
+	}
+	s, err := p.Lookup(ctx, supi)
+	if err != nil {
+		return fmt.Errorf("provision patch: %w", err)
+	}
+	merged := make([]Record, 0, len(d.Records))
+	for _, r := range d.Records {
+		current, err := s.Get(ctx, r.Coll, r.Params)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("provision patch (owner %d): %w", s.Owner, err)
+		}
+		data, err := merge(current, r.Data)
+		if err != nil {
+			return fmt.Errorf("provision patch: %w: %s: %w", ErrBadData, r.Coll, err)
+		}
+		merged = append(merged, Record{Coll: r.Coll, Params: r.Params, Data: data})
+	}
+	d.Records = merged
+	plan, err := makePlan(d)
+	if err != nil {
+		return fmt.Errorf("provision patch: %w", err)
+	}
+	if err := p.apply(ctx, s.Owner, plan, time.Time{}); err != nil {
+		return fmt.Errorf("provision patch (owner %d): %w", s.Owner, err)
+	}
+	return nil
+}
+
+// putWithGPSI is Put of an existing subscriber whose GPSI is given: claim the new GPSI,
+// write the data and the identity record, then release the old GPSI.
+func (p *Provisioner) putWithGPSI(ctx context.Context, s Subscriber, d Data) error {
+	old, err := s.gpsi(ctx)
+	if err != nil {
+		return fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
+	}
+	gpsi := *d.GPSI
+	if err := p.checkGPSIFree(ctx, gpsi, s.SUPI); err != nil {
+		return fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
+	}
+	if gpsi != "" {
+		if err := p.dir.RegisterGPSI(ctx, gpsi, s.SUPI); err != nil {
+			return fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
+		}
+		d.Records = append(d.Records[:len(d.Records):len(d.Records)], identityRecord(s.SUPI, gpsi))
+	}
+	plan, err := makePlan(d)
+	if err != nil {
+		return fmt.Errorf("provision put: %w", err)
+	}
+	if err := p.apply(ctx, s.Owner, plan, time.Time{}); err != nil {
+		return fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
+	}
+	if gpsi == "" {
+		if _, err := p.store.Delete(ctx, s.identityKey()); err != nil {
+			return fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
+		}
+	}
+	if old != "" && old != gpsi {
+		if err := p.dir.RemoveGPSI(ctx, old, s.SUPI); err != nil {
+			return fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
+		}
+	}
+	return nil
+}
+
+// checkGPSIFree fails with ErrGPSITaken if gpsi belongs to a subscriber other than supi.
+func (p *Provisioner) checkGPSIFree(ctx context.Context, gpsi, supi string) error {
+	if gpsi == "" {
+		return nil
+	}
+	if err := directory.CheckGPSI(gpsi); err != nil {
+		return fmt.Errorf("%w: %w", ErrBadData, err)
+	}
+	switch owner, err := p.dir.LookupGPSI(ctx, gpsi); {
+	case errors.Is(err, ErrNotFound):
+		return nil
+	case err != nil:
+		return err
+	case owner != supi:
+		return ErrGPSITaken
+	}
+	return nil
+}
+
+func identityRecord(supi, gpsi string) Record {
+	b, _ := json.Marshal(identity{UeID: supi, GPSI: gpsi}) // two strings: cannot fail
+	return Record{Coll: identityColl, Data: b}
+}
+
+// LookupGPSI returns the subscriber that gpsi belongs to. The error wraps ErrNotFound
+// if the GPSI is not in the index or its subscriber is gone.
+func (p *Provisioner) LookupGPSI(ctx context.Context, gpsi string) (Subscriber, error) {
+	supi, err := p.dir.LookupGPSI(ctx, gpsi)
+	if err != nil {
+		return Subscriber{}, err
+	}
+	return p.Lookup(ctx, supi)
+}
+
+// GPSI returns the subscriber's GPSI, or "" if it has none.
+func (s Subscriber) GPSI(ctx context.Context) (string, error) { return s.gpsi(ctx) }
+
+func (s Subscriber) gpsi(ctx context.Context) (string, error) {
+	b, err := s.p.store.Get(ctx, s.identityKey())
+	if errors.Is(err, ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var id identity
+	if err := json.Unmarshal(b, &id); err != nil {
+		return "", fmt.Errorf("identity record (owner %d): %w", s.Owner, err)
+	}
+	return id.GPSI, nil
+}
+
+func (s Subscriber) identityKey() tastore.Key {
+	r, _ := subscriberResource(identityColl) // in the schema table: cannot fail
+	key, _ := r.Key(nil)
+	return tastore.Key{Owner: s.Owner, Category: r.Category, Name: key}
 }
 
 // Delete clears all data of the subscriber, then removes its phonebook entry.
@@ -220,6 +396,17 @@ func (p *Provisioner) Delete(ctx context.Context, supi string) (existed bool, er
 	}
 	if err != nil {
 		return false, fmt.Errorf("provision delete: %w", err)
+	}
+	// GPSI first: once the identity record is gone, a retry could no longer find it, and
+	// the index entry would block the GPSI for ever.
+	gpsi, err := s.gpsi(ctx)
+	if err != nil {
+		return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
+	}
+	if gpsi != "" {
+		if err := p.dir.RemoveGPSI(ctx, gpsi, supi); err != nil {
+			return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
+		}
 	}
 	for _, cat := range schema.SubscriberCategories() {
 		records, err := p.store.List(ctx, s.Owner, cat, "")

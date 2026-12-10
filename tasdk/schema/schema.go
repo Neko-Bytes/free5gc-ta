@@ -203,6 +203,13 @@ func PhonebookKey(supi string) string { return "ue-map/" + supi }
 // PhonebookPrefix is the common prefix of all phonebook keys.
 const PhonebookPrefix = "ue-map/"
 
+// GPSIKey is the key of a GPSI index entry (GPSI -> SUPI; owner: core, category
+// CatPhonebook). It sits next to the phonebook: both turn an identity into a subscriber.
+func GPSIKey(gpsi string) string { return GPSIPrefix + gpsi }
+
+// GPSIPrefix is the common prefix of all GPSI index keys.
+const GPSIPrefix = "gpsi-map/"
+
 // byColl indexes table by collection name. Built once at program start.
 var byColl = func() map[string]Resource {
 	m := make(map[string]Resource, len(table))

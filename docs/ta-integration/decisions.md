@@ -155,7 +155,7 @@ host state (gtp5g build, leftover `upfgtp` links). The core against the real TA 
 TA seeding in `test/` stay usable but are not a gate. Note: the containers still use namespaces (Docker
 creates them), and the UPF still needs gtp5g on the host kernel.
 
-**D30. Tenants stay in MongoDB; the TA subscriber list is filtered through MongoDB (2026-12-10).**
+**D30. ~~Tenants stay in MongoDB; the TA subscriber list is filtered through MongoDB~~ Superseded by D35 (2026-12-10).**
 A tenant is management data of the webconsole (logins, tenants), not subscriber data, and changes with
 administration; every TA write is permanent. `GET /api/subscriber` takes the rows from the TA and keeps a
 row for a non-admin only if MongoDB's `amData` row has the user's `tenantId` (fail closed; MongoDB error =
@@ -183,3 +183,33 @@ with upstream behaviour, run the upstream image (`free5gc/udr:v4.2.3`, container
   at startup.
 - No SUPI or key in error texts, logs or HTTP answers of our code; owner IDs are fine.
 - Every fix is checked by breaking it once: the new test must fail without the fix.
+
+**D34. The GPSI index lives in the TA, next to the phonebook (2026-12-10).** Key `gpsi-map/<GPSI>` →
+`{"supi"}` (core owner, category 0x10), plus the subscriber's `identityData` record `{"ueId","gpsi"}`.
+`provision` keeps both in step (`Data.GPSI`): it claims a new GPSI before any data write (a GPSI of
+another subscriber costs no owner and writes nothing), and releases an old one after the new data is
+written; Delete releases it first. UDR resolves a GPSI only for identity data, because MongoDB stored
+all other data by SUPI. Why not MongoDB: the core (UDR) must answer identity queries, and it reads only
+the TA. No cache: only identity queries use the index, and a stale answer would name the wrong subscriber.
+
+**D35. The tenant of a subscriber is a TA record (2026-12-10; supersedes D30).** Record
+`webconsole.tenant` = `{"tenantId"}` in the subscriber's owner. POST writes the creator's tenant; PUT and
+PATCH keep it (as the MongoDB PUT did with `claims == nil`). The subscriber list needs only the TA. Cost: a
+tenant change is a permanent TA write; tenants of a subscriber rarely change. The tenants themselves and
+the users stay in MongoDB (D37).
+
+**D36. PCF reads the provisioned policy lists from the TA; per-session charging rows stay in MongoDB
+(2026-12-10).** PCF read flow rules, QoS flows and charging data from MongoDB directly (not through UDR),
+so the webconsole had to keep a MongoDB copy. Now PCF reads them through `tasdk/policydata` (MongoDB
+document shape kept; PCF code unchanged except the five calls). PCF's per-session copies of charging data
+(with `ratingGroup`) stay in MongoDB: CHF updates them on every credit request, and every TA write is
+permanent (open decision 3, settled for charging). CHF needs no change. Alternatives not taken: Nudr has
+no resource for these free5gc-specific lists (general knowledge, not checked in `specs/`); per-session
+rows in the TA (audit log grows per credit request).
+
+**D37. The webconsole keeps subscriber data in the TA only (2026-12-10).** All MongoDB reads and writes
+of subscriber data in the webconsole are commented out (`[MONGO REMOVED]`), not deleted (upstream merges,
+easy comparison). Old MongoDB-only subscribers are copied once with `webconsole --migrate-mongo-to-ta`
+(markers prevent a second copy). MongoDB keeps: users (bcrypt hashes), tenants, profiles - the TA cannot
+erase old versions, and these must be erasable; PCF's per-session charging rows (D36); migration markers.
+The integration test harness still seeds MongoDB, only to keep two upstream asserts green.

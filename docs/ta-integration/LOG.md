@@ -379,3 +379,32 @@ re-checked in the code (TA side in `trust-anchor/src/api/rpc.rs` and `src/state/
 - Checks: gofmt, go vet (tasdk also `-tags=interop`), `go test -race ./...` and golangci-lint 0 issues in
   tasdk, UDR (tasdkdb, pkg) and webconsole (WebUI, factory, webui_service); `test/` `TestUeTaData` green.
   Not run: the container lab, TestRegistration, interop tests against a real TA.
+
+## 2026-12-10 — Phase 10: subscriber data out of MongoDB
+
+Research first (all in the code): every MongoDB use of PCF, CHF and the webconsole.
+- PCF reads flow rules, QoS flows and charging data from MongoDB directly (`smpolicy.go`, `notifier.go`),
+  and **writes** a per-session copy of the charging document (`getOrigData` strips `_id`, the copy gets
+  `ratingGroup`, so `RestfulAPIPutOne` inserts; util v1.3.2 `mongoapi.go`). PCF deletes the copies at
+  session end. CHF reads and updates only these copies, on every credit request (`abmf.go:132`, `rating.go:160`).
+- TA: no delete RPC (`trust_anchor.proto`), each write chained to the previous one (`src/state/mod.rs`).
+  So per-session rows stay in MongoDB (D36); users, tenants and profiles too (D37).
+- Webconsole: subscriber MongoDB reads also in the static IP check (`api_verify.go`) and the charging
+  pages (`api_charging.go`); PATCH merged in MongoDB (`RestfulAPIMergePatch`), but the TA path replaced
+  whole records: fixed with `provision.Patch`.
+
+Done (PLAN 10a-10f): GPSI index (D34), tenant record (D35), PCF on the TA (D36), webconsole TA-only with
+the MongoDB code commented out, migration command (D37), configs, harness, lab. PCF is now a fork
+submodule (`.gitmodules`: fork URL, branch `submodule-pcf-ta-sdk`; remote `upstream` added locally).
+
+Checks:
+- tasdk: gofmt, `go vet ./...` and `-tags=interop`, `go test -race ./...` (6 packages ok), golangci-lint 0.
+  Mutation check: without the GPSI release in `Delete`, `TestGPSIFollowsCreatePutDelete` fails.
+- UDR: vet, `go test -race ./...` ok, golangci-lint (tasdkdb, pkg) 0.
+- Webconsole: vet, `go test -race ./...` ok, golangci-lint (WebUI, factory, webui_service) 0;
+  `go run . --help` shows the new flags.
+- PCF: vet, `go test -race ./...` ok, golangci-lint (tadata, processor, pkg) 0. `go mod tidy` raised
+  indirect versions (grpc v1.82.0, x/net, otel), as in UDR.
+- `test/`: `go vet` (only the 3 known upstream findings), `TestUeTaData` ok.
+- `docker compose config` shows our PCF image and config.
+- Not run: the migration against real MongoDB + TA, TestRegistration, the container lab, interop tests.

@@ -5,9 +5,12 @@
 // key "ue-map/<SUPI>"), so UDR and the webconsole see the same entries. Each process
 // keeps a small cache in RAM to avoid one extra TA read per Nudr request.
 //
+// It also holds the GPSI index (key "gpsi-map/<GPSI>" -> SUPI, gpsi.go), so that a
+// subscriber can be found by its MSISDN without MongoDB (decisions D34).
+//
 // Who calls what:
-//   - UDR:        Lookup only. UDR never creates subscribers.
-//   - webconsole: Register and Remove (through package provision, plan phase 6).
+//   - UDR:        Lookup, and LookupGPSI for identity data. UDR never creates subscribers.
+//   - webconsole: Register, Remove and the GPSI writes (through package provision).
 package directory
 
 import (
@@ -41,6 +44,8 @@ var (
 	ErrExists = errors.New("directory: subscriber already registered")
 	// ErrBadEntry: the stored entry cannot be understood.
 	ErrBadEntry = errors.New("directory: bad phonebook entry")
+	// ErrGPSITaken: RegisterGPSI found the GPSI mapped to another subscriber.
+	ErrGPSITaken = errors.New("directory: GPSI belongs to another subscriber")
 )
 
 // Entry is one phonebook value.
@@ -225,19 +230,23 @@ func (d *Directory) put(supi string, e Entry) {
 // redact hides a subscriber identifier in an error text (it can come back in the key
 // that tastore and taconn print), so that it does not reach logs or answers. The
 // error chain stays intact for errors.Is and errors.As.
-func redact(err error, id string) error {
+func redact(err error, id string) error { return redactAs(err, id, "<supi>") }
+
+// redactAs is redact with another placeholder (e.g. "<gpsi>").
+func redactAs(err error, id, placeholder string) error {
 	if err == nil || id == "" {
 		return err
 	}
-	return redactedError{err: err, id: id}
+	return redactedError{err: err, id: id, placeholder: placeholder}
 }
 
 type redactedError struct {
-	err error
-	id  string
+	err         error
+	id          string
+	placeholder string
 }
 
-func (r redactedError) Error() string { return strings.ReplaceAll(r.err.Error(), r.id, "<supi>") }
+func (r redactedError) Error() string { return strings.ReplaceAll(r.err.Error(), r.id, r.placeholder) }
 func (r redactedError) Unwrap() error { return r.err }
 
 // decodeEntry reads the current form {"ownerId":5,...} and the legacy form 5

@@ -464,9 +464,10 @@ func DelQosFlowFromMongoDB(ueId string, servingPlmnId string) error {
 	return nil
 }
 
-// InsertUeToMongoDB seeds the UE in the trust anchor (read by the UDR) and in MongoDB
-// (PCF and CHF still read flow rules, QoS flows and charging data from it directly).
-// The name stays as upstream has it, so the test files need no change.
+// InsertUeToMongoDB seeds the UE in the trust anchor, where UDR and PCF read it
+// (decisions D36, D37). The MongoDB copy below is read by no NF any more; it stays so
+// that the upstream tests that check it (registration_test.go, ngsetup_test.go:
+// GetXFromMongoDB) pass unchanged. The name stays as upstream has it.
 func InsertUeToMongoDB(t *testing.T, ue *RanUeContext, servingPlmnId string) {
 	InsertUeToTA(t, ue, servingPlmnId)
 	InsertAuthSubscriptionToMongoDB(ue.Supi, ue.AuthenticationSubs)

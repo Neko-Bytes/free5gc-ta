@@ -28,9 +28,14 @@ configuration:
     - serviceName: npcf-eventexposure       # Npcf_EventExposure service
     - serviceName: npcf-ue-policy-control   # Npcf_UEPolicyControl service
     - serviceName: npcf-callback            # Npcf callback service
-  mongodb:       # the mongodb connected by this PCF
+  mongodb:       # the mongodb connected by this PCF (per-session charging rows for CHF)
     name: free5gc                  # name of the mongodb
     url: mongodb://localhost:27017 # a valid URL of the mongodb
+  # PCF reads flow rules, QoS flows and charging data from the trust anchor
+  # (docs/ta-integration/pcf.md). Required.
+  trustAnchor:
+    addr: 127.0.0.1:9000
+    # Optional: ownerId (default 1), callTimeout (default 2s), phonebookCacheTtl (default 30s)
   locality: area1 # Name of the location where a set of AMF, SMF, PCF and UPFs are located
 
 logger: # log output setting

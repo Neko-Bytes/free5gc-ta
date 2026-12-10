@@ -89,7 +89,8 @@ var table = []Resource{
 		List: &KeyRule{Prefix: "bdtData_"}}, // fixed (list returned other policy records too)
 
 	// --- Webconsole only: data that only the webconsole UI reads back -----------------------
-	// The UDR never asks for these. PCF and CHF still read their copies from MongoDB.
+	// The UDR never asks for these. PCF reads flow rules, QoS flows and charging data
+	// (decisions D36); CHF reads only PCF's per-session copies in MongoDB.
 	// Before tasdk these keys were in category 0, where the core has no link (TA guide step 4).
 	{Coll: "subscriptionData.authenticationData.webAuthenticationSubscription", Type: "webAuth",
 		Owner: OwnerSubscriber, Category: CatSubscriptionData, Keys: fixed("webAuth")}, // moved from cat 0
@@ -99,6 +100,8 @@ var table = []Resource{
 		Owner: OwnerSubscriber, Category: CatPolicyData, Keys: by("servingPlmnId", "qosFlows_")}, // moved from cat 0
 	{Coll: "policyData.ues.chargingData", Type: "chargingDatas", // value: the UI's list of charging data
 		Owner: OwnerSubscriber, Category: CatPolicyData, Keys: by("servingPlmnId", "chargingDatas_")}, // moved from cat 0
+	{Coll: "webconsole.tenant", Type: "tenant", // value: {"tenantId": "..."}; decisions D35
+		Owner: OwnerSubscriber, Category: CatSubscriptionData, Keys: fixed("tenant")}, // new
 
 	// --- Application data: core owner, own categories --------------------------------------
 	{Coll: "applicationData.influenceData", Type: "influenceData",

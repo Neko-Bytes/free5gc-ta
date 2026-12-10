@@ -135,8 +135,8 @@ func NfStart() {
 	fmt.Println("NfStart", len(NFstructs))
 
 	for _, app := range NFstructs {
+		nfWaitingGroup.Add(1) // before go: a Wait must not run ahead of the Add
 		go func() {
-			nfWaitingGroup.Add(1)
 			defer nfWaitingGroup.Done()
 
 			app.Nf.Start()

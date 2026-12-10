@@ -5,7 +5,8 @@ instead of MongoDB. It is written for learning: short sentences, one idea at a t
 
 ## The idea in three sentences
 
-1. UDR is the free5gc function that stores subscriber data. Other functions (UDM, PCF, ...) ask UDR.
+1. UDR is the free5gc function that stores subscriber data. Other functions (UDM, AUSF, ...) ask UDR.
+   PCF is the exception: it reads its flow rules, QoS flows and charging data directly ([pcf.md](pcf.md)).
 2. In this fork, UDR stores that data in the trust anchor, a database that logs every change
    and decides who may read what.
 3. All code that talks to the TA lives in one Go module, `tasdk`, so UDR, the webconsole
@@ -19,7 +20,8 @@ instead of MongoDB. It is written for learning: short sentences, one idea at a t
 | [go-concepts.md](go-concepts.md) | a Go or backend word you do not know (interface, context, mutex, ...) |
 | [tasdk.md](tasdk.md) | what each tasdk package does and why |
 | [udr.md](udr.md) | what changed inside UDR |
-| [webconsole.md](webconsole.md) | what changed inside the webconsole (creating and deleting subscribers) |
+| [webconsole.md](webconsole.md) | what changed inside the webconsole (creating and deleting subscribers; migration from MongoDB) |
+| [pcf.md](pcf.md) | what changed inside PCF (flow rules, QoS flows, charging data from the TA) |
 | [howto.md](howto.md) | how to run the tests, start the TA, switch UDR to tasdk |
 | [decisions.md](decisions.md) | why something was built this way and not another way |
 | [PLAN.md](PLAN.md) | the phases, what is done and what is next |
@@ -45,8 +47,9 @@ instead of MongoDB. It is written for learning: short sentences, one idea at a t
 | `NFs/udr/internal/database/tasdkdb/` | UDR's connector that uses tasdk |
 | `NFs/udr/pkg/factory/config.go`, `NFs/udr/pkg/service/init.go` | UDR config and startup changes |
 | `webconsole/backend/WebUI/ta_subscriber.go` | webconsole ↔ TA (uses `tasdk/provision`) |
+| `NFs/pcf/internal/tadata/` | PCF ↔ TA (uses `tasdk/policydata`) |
 
-Branch: `feature/ta-sdk` in `free5gc`, `NFs/udr` and `webconsole`.
+Branch: `feature/ta-sdk` in `free5gc`, `NFs/udr`, `NFs/pcf` and `webconsole`.
 
 ## Rule for keeping this folder useful
 

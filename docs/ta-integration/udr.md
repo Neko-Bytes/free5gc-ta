@@ -80,6 +80,7 @@ also stops the start (the TA refuses it; `tasdk/taconn`). Tests: `pkg/factory/co
   a fix belongs upstream.
 - `PolicyDataUesUeIdSmDataPatchProcedure` writes 204 and then a 403 body on success (missing
   `return`, upstream `processor/default.go`). Upstream bug, not changed.
-- Identity lookup by GPSI does not work: the phonebook is keyed by SUPI only.
+- Identity data by GPSI (`/subscription-data/msisdn-.../identity-data`) goes through the GPSI index
+  (decisions D34; `tasdkdb.resolve`). Other collections are found by SUPI only, as in MongoDB.
 - The per-record lock works inside one UDR process only. The TA has no "write only if unchanged"
   call, so two UDR instances could still overwrite each other.

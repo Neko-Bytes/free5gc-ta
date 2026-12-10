@@ -73,8 +73,12 @@ Read the packages from the bottom up, in this order.
 - **Job:** map a subscriber (SUPI) to its TA owner.
 - **Main parts:** `Lookup`, `Register` (fails with `ErrExists` if present), `Remove`, `Forget`, `List`.
   Stored value: `{"ownerId":7,"homeDid":""}`; the old bare number `7` is still readable.
+  GPSI index (`gpsi.go`, decisions D34): `LookupGPSI`, `RegisterGPSI` (fails with `ErrGPSITaken` if
+  another SUPI has it; same SUPI writes nothing), `RemoveGPSI` (only its own entry), `CheckGPSI`.
+  Key `gpsi-map/<GPSI>` → `{"supi"}`, no cache. `List` does not include GPSI entries.
 - **Important rules:**
-  - UDR only calls `Lookup`. Creating and removing subscribers is the webconsole's job.
+  - UDR calls `Lookup`, and `LookupGPSI` for identity data. Creating and removing subscribers is the
+    webconsole's job.
   - Cache in RAM for 30 s (configurable). Why a limit: the webconsole runs in another process and
     may re-create a subscriber with a new owner.
   - `Remove` deletes first and forgets the cache entry after. A `Lookup` that was reading from the TA
@@ -101,12 +105,32 @@ Read the packages from the bottom up, in this order.
     creates at the same time each added an owner, and the loser's owner kept the keys for ever.
     Limit: one process only (one webconsole).
   - Error texts carry the owner ID, never the SUPI.
+  - `Data.GPSI` (nil = keep): the identity record and the GPSI index change together. A new GPSI is
+    claimed before any data write; an old one is released after the new data is written; Delete
+    releases it first (otherwise a retry could not find it any more).
+  - `Patch(supi, Data, merge)`: merges each record into the stored one with the caller's merge function
+    (the webconsole passes RFC 7396 `jsonpatch.MergePatch`), under the same per-SUPI lock as `Put`.
+    tasdk itself has no JSON-patch dependency.
   - After `AddOwner`, writes refused with `ErrDenied` are retried up to 5 s (admin link not ready).
   - `Put` with an `ItemSet` deletes the other items of that list (a removed slice disappears).
     Records that `Put` does not name stay (e.g. what the UDR wrote at runtime).
   - Only subscriber data: core data (shared data, application data) is refused.
 - **Tests:** `provision_test.go` (write order, duplicate, admin-link wait, bad data, item replace,
   delete order, 20 parallel creates/puts of one SUPI add one owner, invalid SUPI, no SUPI in errors).
+
+## policydata — PCF's lists in MongoDB shape
+
+- **Job:** read a subscriber's flow rules, QoS flows and charging data (stored by the webconsole per
+  PLMN) and return them as the documents PCF read from MongoDB (decisions D36).
+- **Main parts:** `Reader.Read(kind, supi)` (all PLMNs, sorted; unknown subscriber = no documents),
+  `Docs` (one stored list → documents), `Match` (field filter, case ignored like collation strength 2).
+- **Important rules:**
+  - The document shape is a contract: PCF copies a charging document to MongoDB for each session, and
+    CHF reads `quota`, `unitCost`, `chargingMethod` from that copy. Charging rules copied from the
+    webconsole's old MongoDB writes: offline → `quota` "0"; dnn or filter empty → both "" (slice level).
+  - Numbers are float64, as mongoapi returned them (`smpolicy.go` asserts `.(float64)`).
+- **Users:** PCF (`internal/tadata`), webconsole charging page (`TaChargingDocs`).
+- **Tests:** `policydata_test.go`.
 
 ## interop — tests against a real TA
 
