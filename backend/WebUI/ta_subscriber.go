@@ -16,10 +16,10 @@ import (
 	"sort"
 	"sync/atomic"
 
-	"github.com/gin-gonic/gin"
-
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/provision"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/schema"
+	"github.com/gin-gonic/gin"
+
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/webconsole/backend/logger"
 )
@@ -39,7 +39,7 @@ const (
 	paramServingPlmn = "servingPlmnId"
 )
 
-// ErrTaNotConnected: the webconsole has no TA connection (yet).
+// ErrTaNotConnected means that the webconsole has no TA connection (yet).
 var ErrTaNotConnected = errors.New("trust anchor not connected")
 
 // errTaInput: the subscriber data from the UI cannot be stored (HTTP 400).
@@ -60,29 +60,58 @@ func trustAnchor() (*provision.Provisioner, error) {
 }
 
 // TaSaveSubscriber writes the subscriber to the TA. create=true: POST (fails if the
-// subscriber exists); create=false: PUT/PATCH (replaces the data, creates if missing).
+// subscriber exists); create=false: PUT (replaces the data, creates if missing).
+// Logs carry the TA owner, never the SUPI (CLAUDE.md: no subscriber identifiers in logs).
 func TaSaveSubscriber(ctx context.Context, ueId, servingPlmnId string, subsData *SubsData, create bool) error {
-	p, err := trustAnchor()
-	if err != nil {
-		return err
-	}
 	d, err := taData(servingPlmnId, subsData)
 	if err != nil {
 		return err
 	}
-	if create {
-		s, err := p.Create(ctx, ueId, d)
-		if err != nil {
-			return err
+	return taStore(ctx, ueId, d, create)
+}
+
+// patchColls are the collections PatchSubscriberByID changes in MongoDB. A PATCH leaves
+// flow rules, QoS flows and charging data as they are, so the TA must too.
+var patchColls = map[string]bool{
+	taWebAuthColl: true, taAuthColl: true, taAmDataColl: true, taSmfSelColl: true,
+	taAmPolicyColl: true, taSmPolicyColl: true, taSmDataColl: true,
+}
+
+// TaPatchSubscriber writes the records that a PATCH changes (patchColls) and keeps the
+// others. Like the MongoDB side, the PATCH body must hold complete records.
+func TaPatchSubscriber(ctx context.Context, ueId, servingPlmnId string, subsData *SubsData) error {
+	d, err := taData(servingPlmnId, subsData)
+	if err != nil {
+		return err
+	}
+	var keep []provision.Record
+	for _, r := range d.Records {
+		if patchColls[r.Coll] {
+			keep = append(keep, r)
 		}
-		logger.ProcLog.Infof("[TA] created subscriber %s as owner %d", ueId, s.Owner)
+	}
+	d.Records = keep
+	return taStore(ctx, ueId, d, false)
+}
+
+func taStore(ctx context.Context, ueId string, d provision.Data, create bool) error {
+	p, err := trustAnchor()
+	if err != nil {
+		return err
+	}
+	if create {
+		s, cerr := p.Create(ctx, ueId, d)
+		if cerr != nil {
+			return cerr
+		}
+		logger.ProcLog.Infof("[TA] created a subscriber as owner %d", s.Owner)
 		return nil
 	}
 	created, err := p.Put(ctx, ueId, d)
 	if err != nil {
 		return err
 	}
-	logger.ProcLog.Infof("[TA] stored subscriber %s (new: %v)", ueId, created)
+	logger.ProcLog.Infof("[TA] stored a subscriber (new: %v)", created)
 	return nil
 }
 
@@ -97,7 +126,7 @@ func TaDeleteSubscriber(ctx context.Context, ueId string) error {
 	if err != nil {
 		return err
 	}
-	logger.ProcLog.Infof("[TA] deleted subscriber %s (was in TA: %v)", ueId, existed)
+	logger.ProcLog.Infof("[TA] deleted a subscriber (was in TA: %v)", existed)
 	return nil
 }
 
@@ -114,14 +143,14 @@ func taData(plmn string, s *SubsData) (provision.Data, error) {
 
 	var d provision.Data
 	add := func(coll string, params schema.Params, v any) error {
-		b, err := json.Marshal(v)
-		if err != nil {
-			return fmt.Errorf("%w: %s: %w", errTaInput, coll, err)
+		b, merr := json.Marshal(v)
+		if merr != nil {
+			return fmt.Errorf("%w: %s: %w", errTaInput, coll, merr)
 		}
 		d.Records = append(d.Records, provision.Record{Coll: coll, Params: params, Data: b})
 		return nil
 	}
-	if err := errors.Join(
+	if jerr := errors.Join(
 		add(taWebAuthColl, nil, s.WebAuthenticationSubscription),
 		add(taAuthColl, nil, authSubs),
 		add(taAmDataColl, byPlmn, s.AccessAndMobilitySubscriptionData),
@@ -131,8 +160,8 @@ func taData(plmn string, s *SubsData) (provision.Data, error) {
 		add(taFlowRuleColl, byPlmn, nonNil(s.FlowRules)),
 		add(taQosFlowColl, byPlmn, nonNil(s.QosFlows)),
 		add(taChargingColl, byPlmn, nonNil(s.ChargingDatas)),
-	); err != nil {
-		return provision.Data{}, err
+	); jerr != nil {
+		return provision.Data{}, jerr
 	}
 
 	// One smData item per network slice (the UDR lists them all).
@@ -141,9 +170,9 @@ func taData(plmn string, s *SubsData) (provision.Data, error) {
 		if sm.SingleNssai == nil {
 			return provision.Data{}, fmt.Errorf("%w: session management data without singleNssai", errTaInput)
 		}
-		b, err := json.Marshal(sm)
-		if err != nil {
-			return provision.Data{}, fmt.Errorf("%w: smData: %w", errTaInput, err)
+		b, merr := json.Marshal(sm)
+		if merr != nil {
+			return provision.Data{}, fmt.Errorf("%w: smData: %w", errTaInput, merr)
 		}
 		slices.Items[sliceID(*sm.SingleNssai)] = b
 	}
@@ -216,39 +245,39 @@ func TaGetSubscriber(ctx context.Context, ueId, servingPlmnId string) (*SubsData
 	// read fills v from one record. A missing record is fine (the field stays empty);
 	// any other error is returned.
 	read := func(coll string, params schema.Params, v any) error {
-		b, err := s.Get(ctx, coll, params)
-		if errors.Is(err, provision.ErrNotFound) {
+		b, gerr := s.Get(ctx, coll, params)
+		if errors.Is(gerr, provision.ErrNotFound) {
 			return nil
 		}
-		if err != nil {
-			return err
+		if gerr != nil {
+			return gerr
 		}
-		if err := json.Unmarshal(b, v); err != nil {
-			return fmt.Errorf("TA record %s of %s: %w", coll, ueId, err)
+		if uerr := json.Unmarshal(b, v); uerr != nil {
+			return fmt.Errorf("TA record %s: %w", coll, uerr)
 		}
 		return nil
 	}
 
 	var webAuthFound bool
-	if b, err := s.Get(ctx, taWebAuthColl, nil); err == nil {
-		if err := json.Unmarshal(b, &out.WebAuthenticationSubscription); err != nil {
-			return nil, fmt.Errorf("TA record webAuth of %s: %w", ueId, err)
+	if b, gerr := s.Get(ctx, taWebAuthColl, nil); gerr == nil {
+		if uerr := json.Unmarshal(b, &out.WebAuthenticationSubscription); uerr != nil {
+			return nil, fmt.Errorf("TA record webAuth: %w", uerr)
 		}
 		webAuthFound = true
-	} else if !errors.Is(err, provision.ErrNotFound) {
-		return nil, err
+	} else if !errors.Is(gerr, provision.ErrNotFound) {
+		return nil, gerr
 	}
 	if !webAuthFound {
 		// Older data has only the 3GPP form: rebuild the UI form from it.
 		var auth models.AuthenticationSubscription
-		if err := read(taAuthColl, nil, &auth); err != nil {
-			return nil, err
+		if rerr := read(taAuthColl, nil, &auth); rerr != nil {
+			return nil, rerr
 		}
 		out.WebAuthenticationSubscription = webAuthFromModel(auth)
 	}
 
 	var smPolicy models.SmPolicyData
-	if err := errors.Join(
+	if jerr := errors.Join(
 		read(taAmDataColl, byPlmn, &out.AccessAndMobilitySubscriptionData),
 		read(taSmfSelColl, byPlmn, &out.SmfSelectionSubscriptionData),
 		read(taAmPolicyColl, nil, &out.AmPolicyData),
@@ -256,8 +285,8 @@ func TaGetSubscriber(ctx context.Context, ueId, servingPlmnId string) (*SubsData
 		read(taFlowRuleColl, byPlmn, &out.FlowRules),
 		read(taQosFlowColl, byPlmn, &out.QosFlows),
 		read(taChargingColl, byPlmn, &out.ChargingDatas),
-	); err != nil {
-		return nil, err
+	); jerr != nil {
+		return nil, jerr
 	}
 	out.SmPolicyData = mapSmPolicyDnns(smPolicy, UnescapeDnn)
 
@@ -272,8 +301,8 @@ func TaGetSubscriber(ctx context.Context, ueId, servingPlmnId string) (*SubsData
 	sort.Strings(ids)
 	for _, id := range ids {
 		var sm models.SessionManagementSubscriptionData
-		if err := json.Unmarshal(items[id], &sm); err != nil {
-			return nil, fmt.Errorf("TA record smData %q of %s: %w", id, ueId, err)
+		if uerr := json.Unmarshal(items[id], &sm); uerr != nil {
+			return nil, fmt.Errorf("TA record smData %q: %w", id, uerr)
 		}
 		out.SessionManagementSubscriptionData = append(out.SessionManagementSubscriptionData, sm)
 	}
@@ -299,7 +328,7 @@ func webAuthFromModel(a models.AuthenticationSubscription) WebAuthenticationSubs
 }
 
 // TaListAllSubscribersIE lists all subscribers in the TA, one row per PLMN (as the
-// MongoDB list does). Note: like before, the TA list does not filter by tenant.
+// MongoDB list does). It does not know tenants: filter it with taRowsForTenant.
 func TaListAllSubscribersIE(ctx context.Context) ([]SubsListIE, error) {
 	p, err := trustAnchor()
 	if err != nil {
@@ -311,9 +340,9 @@ func TaListAllSubscribersIE(ctx context.Context) ([]SubsListIE, error) {
 	}
 	out := make([]SubsListIE, 0, len(subs))
 	for _, s := range subs {
-		amByPlmn, err := s.Each(ctx, taAmDataColl)
-		if err != nil {
-			return nil, err
+		amByPlmn, eerr := s.Each(ctx, taAmDataColl)
+		if eerr != nil {
+			return nil, eerr
 		}
 		plmns := make([]string, 0, len(amByPlmn))
 		for plmn := range amByPlmn {
@@ -322,8 +351,8 @@ func TaListAllSubscribersIE(ctx context.Context) ([]SubsListIE, error) {
 		sort.Strings(plmns)
 		for _, plmn := range plmns {
 			var am models.AccessAndMobilitySubscriptionData
-			if err := json.Unmarshal(amByPlmn[plmn], &am); err != nil {
-				return nil, fmt.Errorf("TA record amData %s of %s: %w", plmn, s.SUPI, err)
+			if uerr := json.Unmarshal(amByPlmn[plmn], &am); uerr != nil {
+				return nil, fmt.Errorf("TA record amData %s (owner %d): %w", plmn, s.Owner, uerr)
 			}
 			out = append(out, SubsListIE{PlmnID: plmn, UeId: s.SUPI, Gpsi: getMsisdn(am.Gpsis)})
 		}
@@ -331,22 +360,47 @@ func TaListAllSubscribersIE(ctx context.Context) ([]SubsListIE, error) {
 	return out, nil
 }
 
+// subsKey identifies one row of the subscriber list (a subscriber in one PLMN).
+func subsKey(ueId, plmn string) string { return ueId + "/" + plmn }
+
+// taRowsForTenant keeps the TA rows the user may see. Tenants are management data and
+// live in MongoDB only (amData "tenantId", decisions D30), so a TA row without a MongoDB
+// row is visible to admins only (fail closed). inTA names every TA row, visible or not.
+func taRowsForTenant(taRows []SubsListIE, amDataList []map[string]interface{}, isAdmin bool,
+	tenantId string,
+) (rows []SubsListIE, inTA map[string]bool) {
+	tenantOf := make(map[string]interface{}, len(amDataList))
+	for _, am := range amDataList {
+		ue, _ := am["ueId"].(string)
+		plmn, _ := am["servingPlmnId"].(string)
+		tenantOf[subsKey(ue, plmn)] = am["tenantId"]
+	}
+	rows = make([]SubsListIE, 0, len(taRows))
+	inTA = make(map[string]bool, len(taRows))
+	for _, r := range taRows {
+		k := subsKey(r.UeId, r.PlmnID)
+		inTA[k] = true
+		if t, ok := tenantOf[k].(string); isAdmin || (ok && t == tenantId) {
+			rows = append(rows, r)
+		}
+	}
+	return rows, inTA
+}
+
 // taErrorResponse answers a request whose TA step failed. It returns the HTTP status.
+// The answer and the log carry no SUPI and no internal error text (owner IDs, gRPC
+// details); the 409 text repeats only the ueId the client sent.
 func taErrorResponse(c *gin.Context, ueId string, err error) int {
-	status := http.StatusInternalServerError
+	status, cause := http.StatusInternalServerError, "trust anchor error"
 	switch {
 	case errors.Is(err, provision.ErrExists):
-		status = http.StatusConflict
+		status, cause = http.StatusConflict, ueId+" already exists"
 	case errors.Is(err, errTaInput), errors.Is(err, provision.ErrBadData):
-		status = http.StatusBadRequest
+		status, cause = http.StatusBadRequest, err.Error() // input errors name fields, not identifiers
 	case errors.Is(err, ErrTaNotConnected):
-		status = http.StatusServiceUnavailable
+		status, cause = http.StatusServiceUnavailable, "trust anchor not connected"
 	}
-	logger.ProcLog.Errorf("[TA] subscriber %s: %v", ueId, err)
-	if status == http.StatusConflict {
-		c.JSON(status, gin.H{"cause": ueId + " already exists"})
-	} else {
-		c.JSON(status, gin.H{"cause": "trust anchor: " + err.Error()})
-	}
+	logger.ProcLog.Errorf("[TA] %s: %d: %v", c.FullPath(), status, err)
+	c.JSON(status, gin.H{"cause": cause})
 	return status
 }

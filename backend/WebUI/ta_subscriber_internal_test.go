@@ -9,13 +9,13 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/gin-gonic/gin"
-
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/directory"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/provision"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/schema"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/tastore"
+	"github.com/gin-gonic/gin"
+
 	"github.com/free5gc/openapi/models"
 )
 
@@ -91,7 +91,8 @@ func TestTaSaveAndGetRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.WebAuthenticationSubscription.Opc == nil || out.WebAuthenticationSubscription.Opc.OpcValue != in.WebAuthenticationSubscription.Opc.OpcValue {
+	if opc := out.WebAuthenticationSubscription.Opc; opc == nil ||
+		opc.OpcValue != in.WebAuthenticationSubscription.Opc.OpcValue {
 		t.Errorf("webAuth not restored: %+v", out.WebAuthenticationSubscription)
 	}
 	if len(out.SessionManagementSubscriptionData) != 2 {
@@ -155,13 +156,13 @@ func TestTaListAndDelete(t *testing.T) {
 		t.Errorf("list[0] = %+v, want %+v", list[0], want)
 	}
 
-	if err := TaDeleteSubscriber(ctx, testSupi); err != nil {
+	if err = TaDeleteSubscriber(ctx, testSupi); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := TaGetSubscriber(ctx, testSupi, testPlmn); !errors.Is(err, provision.ErrNotFound) {
+	if _, err = TaGetSubscriber(ctx, testSupi, testPlmn); !errors.Is(err, provision.ErrNotFound) {
 		t.Fatalf("Get after delete: error = %v, want ErrNotFound", err)
 	}
-	if err := TaDeleteSubscriber(ctx, testSupi); err != nil {
+	if err = TaDeleteSubscriber(ctx, testSupi); err != nil {
 		t.Errorf("deleting a subscriber that is not in the TA must not fail: %v", err)
 	}
 }
@@ -183,7 +184,7 @@ func TestTaErrorStatus(t *testing.T) {
 
 	mem, _ := useTestTA(t)
 	// Created twice: 409.
-	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true); err != nil {
+	if err = TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true); err != nil {
 		t.Fatal(err)
 	}
 	err = TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true)
@@ -221,4 +222,80 @@ func ownerOf(ctx context.Context, supi string) (uint64, error) {
 	}
 	s, err := p.Lookup(ctx, supi)
 	return s.Owner, err
+}
+
+// A PATCH changes in MongoDB everything but flow rules, QoS flows and charging data;
+// the TA must keep those too (PCF and CHF read them).
+func TestTaPatchKeepsFlowRules(t *testing.T) {
+	useTestTA(t)
+	ctx := context.Background()
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true); err != nil {
+		t.Fatal(err)
+	}
+	patch := sampleSubs()
+	patch.FlowRules = nil
+	patch.AccessAndMobilitySubscriptionData.Gpsis = []string{"msisdn-0911111111"}
+	if err := TaPatchSubscriber(ctx, testSupi, testPlmn, patch); err != nil {
+		t.Fatal(err)
+	}
+	out, err := TaGetSubscriber(ctx, testSupi, testPlmn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.FlowRules) != 1 {
+		t.Errorf("flow rules after PATCH = %v, want the stored one kept", out.FlowRules)
+	}
+	if g := out.AccessAndMobilitySubscriptionData.Gpsis; len(g) != 1 || g[0] != "msisdn-0911111111" {
+		t.Errorf("amData not patched: gpsis %v", g)
+	}
+}
+
+func TestTaRowsForTenant(t *testing.T) {
+	ta := []SubsListIE{
+		{UeId: "imsi-1", PlmnID: testPlmn}, {UeId: "imsi-2", PlmnID: testPlmn}, {UeId: "imsi-3", PlmnID: testPlmn},
+	}
+	mongo := []map[string]interface{}{
+		{"ueId": "imsi-1", "servingPlmnId": testPlmn, "tenantId": "A"},
+		{"ueId": "imsi-2", "servingPlmnId": testPlmn, "tenantId": "B"},
+		// imsi-3: in the TA only, no tenant known
+	}
+	tests := map[string]struct {
+		admin  bool
+		tenant string
+		want   []string
+	}{
+		"admin sees all":                 {true, "X", []string{"imsi-1", "imsi-2", "imsi-3"}},
+		"tenant A sees its own":          {false, "A", []string{"imsi-1"}},
+		"unknown tenant sees nothing":    {false, "C", nil},
+		"empty tenant does not match TA": {false, "", nil},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			rows, inTA := taRowsForTenant(ta, mongo, tc.admin, tc.tenant)
+			var got []string
+			for _, r := range rows {
+				got = append(got, r.UeId)
+			}
+			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Errorf("rows = %v, want %v", got, tc.want)
+			}
+			if len(inTA) != 3 {
+				t.Errorf("inTA has %d rows, want all 3 (also the hidden ones)", len(inTA))
+			}
+		})
+	}
+}
+
+// The answer to a failed TA step carries neither the SUPI nor internal error text.
+func TestTaErrorResponseHidesInternals(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	err := errors.New("provision put (owner 105): " + testSupi + ": rpc error: code = Internal")
+	if got := taErrorResponse(c, testSupi, err); got != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500", got)
+	}
+	if body := w.Body.String(); strings.Contains(body, testSupi) || strings.Contains(body, "owner 105") {
+		t.Errorf("answer leaks internals: %s", body)
+	}
 }

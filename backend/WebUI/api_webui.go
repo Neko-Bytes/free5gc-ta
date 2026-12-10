@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/provision"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -21,7 +22,6 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/Neko-Bytes/free5gc-ta/tasdk/provision"
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/mongoapi"
 	"github.com/free5gc/webconsole/backend/logger"
@@ -841,33 +841,28 @@ func GetSubscribers(c *gin.Context) {
 
 	isAdmin := CheckAuth(c)
 
-	// 1. Query Trust Anchor for subscribers
+	// 1. The subscribers in the trust anchor (decisions D19: the TA first).
 	taSubsList, taErr := TaListAllSubscribersIE(c.Request.Context())
 	if taErr != nil {
-		logger.ProcLog.Errorf("[GetSubscribers] trust anchor: %v (using MongoDB)", taErr)
-	}
-	if taErr == nil && len(taSubsList) > 0 {
-		logger.ProcLog.Infof("[GetSubscribers] Found %d subscribers in Trust Anchor", len(taSubsList))
-		c.JSON(http.StatusOK, taSubsList)
-		return
+		logger.ProcLog.Errorf("[GetSubscribers] trust anchor: %v (MongoDB rows only)", taErr)
 	}
 
-	subsList := make([]SubsListIE, 0)
-	// [MONGO REMOVED] Querying MongoDB as fallback
+	// 2. MongoDB: the tenants of all rows, and the rows that are not in the TA (older
+	// subscribers). Without it the TA rows cannot be filtered by tenant: fail closed.
 	amDataList, err := mongoapi.RestfulAPIGetMany(amDataColl, bson.M{})
 	if err != nil {
-		if taErr == nil {
-			c.JSON(http.StatusOK, subsList)
-			return
-		}
 		logger.ProcLog.Errorf("GetSubscribers err: %+v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{})
 		return
 	}
+	subsList, inTA := taRowsForTenant(taSubsList, amDataList, isAdmin, userTenantId)
 
 	for _, amData := range amDataList {
 		ueId := amData["ueId"]
 		servingPlmnId := amData["servingPlmnId"]
+		if ue, _ := ueId.(string); inTA[subsKey(ue, fmt.Sprint(servingPlmnId))] {
+			continue // listed from the TA above
+		}
 		gpsi := getMsisdn(amData["gpsis"])
 		tenantId := amData["tenantId"]
 
@@ -921,7 +916,7 @@ func GetSubscriberByID(c *gin.Context) {
 	// 1. Query Trust Anchor for subscriber. Not in the TA: MongoDB (older subscribers).
 	taSubsData, taErr := TaGetSubscriber(c.Request.Context(), ueId, servingPlmnId)
 	if taErr == nil {
-		logger.ProcLog.Infof("[GetSubscriberByID] Found subscriber %s in Trust Anchor", ueId)
+		logger.ProcLog.Infoln("[GetSubscriberByID] found the subscriber in the trust anchor")
 		c.JSON(http.StatusOK, taSubsData)
 		return
 	}
@@ -1169,9 +1164,6 @@ func PostSubscriberByID(c *gin.Context) {
 		ueIdTemp += 1
 
 		subsData.AccessAndMobilitySubscriptionData.Gpsis[0] = gpsi
-		// create a msisdn-supi map
-		logger.ProcLog.Infof("PostSubscriberByID gpsi: %+v", subsData.AccessAndMobilitySubscriptionData.Gpsis[0])
-		identityDataOperation(ueId, gpsi, "post")
 		filterUeIdOnly := bson.M{"ueId": ueId}
 
 		// Lookup same UE ID of other tenant's subscription.
@@ -1187,11 +1179,14 @@ func PostSubscriberByID(c *gin.Context) {
 				return
 			}
 		}
-		// TA first: if it fails, nothing is written to MongoDB.
-		if err := TaSaveSubscriber(c.Request.Context(), ueId, servingPlmnId, &subsData, true); err != nil {
-			taErrorResponse(c, ueId, err)
+		// TA first: if it fails, nothing is written to MongoDB (the identity map included).
+		if taErr := TaSaveSubscriber(c.Request.Context(), ueId, servingPlmnId, &subsData, true); taErr != nil {
+			taErrorResponse(c, ueId, taErr)
 			return
 		}
+		// create a msisdn-supi map
+		logger.ProcLog.Infof("PostSubscriberByID gpsi: %+v", subsData.AccessAndMobilitySubscriptionData.Gpsis[0])
+		identityDataOperation(ueId, gpsi, "post")
 		dbOperation(ueId, servingPlmnId, "post", &subsData, nil, claims, false)
 	}
 	c.JSON(http.StatusCreated, gin.H{})
@@ -1582,14 +1577,14 @@ func PutSubscriberByID(c *gin.Context) {
 		return
 	}
 
-	logger.ProcLog.Infof("PutSubscriberByID gpsi: %+v", gpsi)
-	identityDataOperation(ueId, gpsi, "put")
-
-	// TA first: if it fails, nothing is written to MongoDB.
+	// TA first: if it fails, nothing is written to MongoDB (the identity map included).
 	if err := TaSaveSubscriber(c.Request.Context(), ueId, servingPlmnId, &subsData, false); err != nil {
 		taErrorResponse(c, ueId, err)
 		return
 	}
+
+	logger.ProcLog.Infof("PutSubscriberByID gpsi: %+v", gpsi)
+	identityDataOperation(ueId, gpsi, "put")
 
 	var claims jwt.MapClaims = nil
 	dbOperation(ueId, servingPlmnId, "put", &subsData, nil, claims, false)
@@ -1637,6 +1632,13 @@ func PatchSubscriberByID(c *gin.Context) {
 	amDataBsonM := toBsonM(subsData.AccessAndMobilitySubscriptionData)
 	amDataBsonM["ueId"] = supi
 	amDataBsonM["servingPlmnId"] = servingPlmnId
+
+	// TA first (decisions D19): if it fails, MongoDB is not patched. Only the records
+	// this PATCH changes in MongoDB below are written (TaPatchSubscriber).
+	if err := TaPatchSubscriber(c.Request.Context(), supi, servingPlmnId, &subsData); err != nil {
+		taErrorResponse(c, supi, err)
+		return
+	}
 
 	// Replace all data with new one
 	if err := mongoapi.RestfulAPIDeleteMany(smDataColl, filter); err != nil {
@@ -1692,13 +1694,6 @@ func PatchSubscriberByID(c *gin.Context) {
 	if err := mongoapi.RestfulAPIMergePatch(smPolicyDataColl, filterUeIdOnly, smPolicyDataBsonM); err != nil {
 		logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-
-	// Trust Anchor: the PATCH body is a whole SubsData, so it replaces the TA records
-	// (like PUT). The frontend does not use PATCH.
-	if err := TaSaveSubscriber(c.Request.Context(), supi, servingPlmnId, &subsData, false); err != nil {
-		taErrorResponse(c, supi, err)
 		return
 	}
 
@@ -1763,20 +1758,23 @@ func DeleteMultipleSubscribers(c *gin.Context) {
 		return
 	}
 
-	// TA first (before, multiple delete did not touch the TA at all).
+	// One subscriber at a time, TA first, then its MongoDB rows: if the TA fails at
+	// subscriber k, subscribers 1..k-1 are gone from both stores and k.. are in both.
+	var claims jwt.MapClaims = nil
 	for _, s := range subsDatas {
 		if s == nil {
 			continue
 		}
-		if err := TaDeleteSubscriber(c.Request.Context(), s.UeId); err != nil {
+		supi := gpsiToSupi(s.UeId) // as DeleteSubscriberByID does
+		if supi == "" {
+			continue // a GPSI without a SUPI: nothing to delete in either store
+		}
+		if err := TaDeleteSubscriber(c.Request.Context(), supi); err != nil {
 			taErrorResponse(c, s.UeId, err)
 			return
 		}
+		dbOperation("", "", "delete", nil, []*SubsListIE{{PlmnID: s.PlmnID, UeId: supi, Gpsi: s.Gpsi}}, claims, true)
 	}
-
-	var claims jwt.MapClaims = nil
-
-	dbOperation("", "", "delete", nil, subsDatas, claims, true)
 
 	c.Status(http.StatusNoContent)
 }

@@ -202,8 +202,6 @@ func (a *WebuiApp) Terminate() {
 		a.billingServer.Stop()
 	}
 
-	a.stopTrustAnchor()
-
 	if a.server != nil {
 		logger.MainLog.Infoln("stopping HTTP server")
 
@@ -213,6 +211,9 @@ func (a *WebuiApp) Terminate() {
 			logger.MainLog.Fatal("HTTP server forced to shutdown: ", err)
 		}
 	}
+
+	// After the HTTP server: running requests may still be writing to the TA.
+	a.stopTrustAnchor()
 
 	// Deregister with NRF
 	if a.webuiCtx.IsRegistered {
