@@ -408,3 +408,36 @@ Checks:
 - `test/`: `go vet` (only the 3 known upstream findings), `TestUeTaData` ok.
 - `docker compose config` shows our PCF image and config.
 - Not run: the migration against real MongoDB + TA, TestRegistration, the container lab, interop tests.
+
+## 2026-12-10 — Phase 8: container lab run end to end (also PLAN 10g, 10h)
+
+Host: Docker without sudo (user in group `docker`), `sctp` and gtp5g 0.9.16 loaded.
+
+1. 8a, upstream stack unchanged (free5gc-compose 887b9a1): subscriber posted through the upstream webui API
+   (body generated with the frontend's own `SubscriptionMapperImpl` and `defaultSubscriptionDTO`), UE
+   registered, two PDU sessions, `ping -I uesimtun0 8.8.8.8` 0% loss. gtp5g 0.9.16 works (README: 0.9.5).
+   `tngf` exits at start (`cannot find interface name`), unused. UERANSIM digest pinned in our compose.
+   Upstream MongoDB after the run: `policyData.ues.chargingData` 8 rows = 4 provisioned + 4 PCF session
+   copies with `ratingGroup` (D36 seen at runtime). Dumped with `mongodump` for the migration test.
+2. 8b/8d: our images built; banners show UDR `038475c5`, PCF `be9d0aab`, webui `5574a097`; all three log
+   the TA connection before NRF.
+3. 10g, migration: upstream subscriber collections restored into the lab MongoDB. Dry run: the SUPI was in
+   the TA already (earlier phases) → skipped, correct. Renamed to a fresh SUPI: dry run 1, run 1 copied 1,
+   run 2 copied 0 (in the TA), 1 marker. Read back through our webui: 4 charging rows, 2 flow rules,
+   2 QoS flows, 2 slices.
+   **Bug found and fixed (webconsole):** the migration read PCF's session copies as provisioned charging
+   data (filter `{ueId, servingPlmnId}` matched all 8 rows). Now `ratingGroup` must not exist
+   (`mongo_legacy.go`); checked on the lab data: 4 rows.
+   **Bug found and fixed (webconsole):** an empty GPSI field arrives as `gpsis: ["msisdn-"]`; `taData` indexed
+   `"msisdn-"` as a GPSI, so a second subscriber without GPSI got 400 "duplicate gpsi". Now `"msisdn-"` means
+   no GPSI, as upstream `validate()` treated it. Test `TestTaEmptyGPSIIsNone` (fails without the fix).
+4. 8e/10h: UE with the migrated SUPI: registration, two PDU sessions, ping 0% loss. Subscriber created through
+   our webui (201, **0 documents in MongoDB**): registration, sessions, ping 0% loss; PCF wrote 4 session rows
+   (`ratingGroup` 5-8) with method/quota from the TA (Offline 0 on 01010203; Online 100000 / 5000 on 01112233).
+   UDR 19 requests, PCF 3, no ERROR/WARN lines.
+5. DELETE in our webui → 204, GET → 404; after 32 s a new registration is rejected: UDR 404 "User not found"
+   → UDM 404 → AUSF 404 → AMF Registration Reject. Cause `CONGESTION`: the AMF uses it for every AUSF error
+   (`NFs/amf/internal/gmm/handler.go:1711-1712`), not ours.
+
+Checks after the fixes: webconsole gofmt, `go vet ./...`, `go test -race ./...` ok, golangci-lint (WebUI,
+webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistration (`test.sh`), interop.

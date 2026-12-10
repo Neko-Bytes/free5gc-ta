@@ -34,7 +34,8 @@ MongoDB still holds").
 | GPSI index, GPSI → SUPI (D34) | core owner, next to the phonebook | `gpsi-map/<GPSI>` | 0x10 |
 
 `provision` writes the identity record and the GPSI index together (`Data.GPSI`): the UI cannot
-change one without the other. The GPSI is the first `msisdn-` entry of `amData.gpsis`, as before.
+change one without the other. The GPSI is the `msisdn-` entry of `amData.gpsis`, as before. A bare `"msisdn-"` (what the UI sends
+for an empty GPSI field) means no GPSI, as upstream's `validate()` treated it.
 
 SM policy DNN keys are stored with `.` replaced by `_` (as in MongoDB, as the UDR expects).
 The UI gets them back with `.`.
@@ -72,6 +73,8 @@ cd free5gc/webconsole && go run . -c config/webuicfg.yaml --migrate-mongo-to-ta 
 - Each copied row gets a marker in MongoDB (`webconsole.taMigration`). A later run skips every row of a
   marked subscriber, so a subscriber deleted in the TA after the migration does not come back.
 - MongoDB rows are not changed or deleted (backup).
+- PCF's per-session charging copies (with `ratingGroup`) are not copied: only provisioned charging data
+  belongs to the subscriber (found in the lab, LOG.md 2026-12-10).
 - Each copy is a permanent TA write (an owner and its records): run `--dry-run` first.
 
 ## Start-up

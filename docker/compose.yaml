@@ -72,6 +72,10 @@ services:
     networks:
       ta: {}
 
+  ueransim:
+    # Pinned by digest (PLAN.md 8a): the base file uses :latest. This digest ran the lab on 2026-12-10.
+    image: free5gc/ueransim@sha256:b6c1c9327619258a1d2433cf6c31f573918045f81ab72550adf5f0d3d1ba68e0
+
 networks:
   ta:
     name: trust-anchor_monitoring

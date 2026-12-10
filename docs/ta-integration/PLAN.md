@@ -155,8 +155,11 @@ What used MongoDB, and where it is now (verified in the code, LOG.md 2026-12-10)
 - [x] 10e. PCF: `internal/tadata`, `trustAnchor` config (required), connect before NRF; five reads switched;
       submodule now on the fork (`submodule-pcf-ta-sdk`)
 - [x] 10f. Test harness and configs: `config/pcfcfg.yaml`, `test/nfs_setup.go`, container lab (PCF image)
-- [ ] 10g. Run the migration against a real MongoDB + TA (needs both running; not done)
-- [ ] 10h. End to end in the lab (phase 8e): PDU session gets its QoS and flow rules from the TA
+- [x] 10g. Migration against a real MongoDB + TA (container lab, LOG.md 2026-12-10): dry run, copy, second run
+      copies nothing. Found and fixed: PCF's per-session charging copies were read as provisioned data;
+      the UI's empty GPSI `"msisdn-"` was indexed as a real GPSI (second subscriber → "duplicate gpsi")
+- [x] 10h. End to end in the lab: a subscriber with no MongoDB data gets its PDU sessions; PCF's session rows
+      carry method and quota from the TA
 
 ### Phase 8: container lab (decisions D29)
 Goal: the core, the TA, a gNB and a UE as containers; one UE registers, gets a PDU session and pings
@@ -176,13 +179,13 @@ folder. A service with the same name merges: `image`, `command` are replaced, a 
 container path replaces the base mount, a new service is added. Do not use `-f base -f ours` instead:
 then all relative paths resolve from the base folder, and our config mount silently points to theirs.
 
-- [ ] 8a. Host and base stack, unchanged upstream: `free5gc-compose` at `887b9a1` (checked out
+- [x] 8a. Host and base stack, unchanged upstream: `free5gc-compose` at `887b9a1` (checked out
       2026-12-10), `docker compose up`,
       subscriber in the upstream webui, UERANSIM UE registers, `ping -I uesimtun0` works.
       Proves the host (Docker without sudo, `sctp`, `gtp5g` version for the v4.2.3 UPF) before our changes.
-      Blocked on the user: Docker needs sudo here (`permission denied` on the socket). Also pin
-      `ueransim` (`:latest`) by digest once pulled.
-- [ ] 8b. **Written, not built** (`docker/Dockerfile`, targets `udr`, `pcf`, `webui`). Images from our fork: `docker/Dockerfile.udr`, `Dockerfile.webui` (multi-stage; build context =
+      Done 2026-12-10: UE registers, two PDU sessions, ping 0% loss; gtp5g 0.9.16 works (README says 0.9.5).
+      `ueransim` pinned by digest in `docker/compose.yaml`. `tngf` exits at start (upstream, unused).
+- [x] 8b. **Built 2026-12-10**; banners show our commits (`docker/Dockerfile`, targets `udr`, `pcf`, `webui`). Images from our fork: `docker/Dockerfile.udr`, `Dockerfile.webui` (multi-stage; build context =
       free5gc root, because of the `replace => ../../tasdk` lines; runtime layout as in free5gc-compose
       `nf_udr/Dockerfile`: binary in `/free5gc`, configs in `/free5gc/config`). Check: the UDR start
       banner shows our commit. Done as: upstream image v4.2.3 as base, our binary on top; webui also gets
@@ -192,23 +195,22 @@ then all relative paths resolve from the base folder, and our config mount silen
       `config/udrcfg.yaml` = the free5gc-compose file with `dbConnectorType: trust-anchor` and the
       `trustAnchor` section. Check with `docker compose config`: our images, our config mounts, the
       other NFs unchanged. MongoDB stays (since phase 10 only for PCF/CHF per-session charging rows and the webui's users).
-- [ ] 8d. TA reachability: UDR, PCF and webui join the TA's Docker network (`trust-anchor_monitoring`,
+- [x] 8d. TA reachability: UDR, PCF and webui join the TA's Docker network (`trust-anchor_monitoring`,
       from `trust-anchor/docker-compose.yml`, service `trust-anchor`, port 9000) as an external network;
       `trustAnchor.addr: trust-anchor:9000`. The legacy listener has no authentication: do not publish it
       beyond `127.0.0.1` on the host (its default `TA_LEGACY_BIND`). Check: UDR logs `[tasdk] connected`
       before its NRF registration.
-- [ ] 8e. End to end: provision the UE's subscriber through our webui (→ `provision` → TA only; PCF reads
+- [x] 8e. End to end: provision the UE's subscriber through our webui (→ `provision` → TA only; PCF reads
       its lists from the TA, phase 10); UERANSIM UE registers, PDU session, `ping -I uesimtun0`. Evidence: UDR log with every
       Nudr call answered from the TA; LOG.md entry. Then delete the subscriber in the webui, wait 30 s
       (UDR phonebook cache, D24) and check that a new registration is rejected.
-- [ ] 8f. Docs (first version written; finish after 8e): `docs/ta-integration/container-lab.md` (start, stop, reset the TA data, known limits);
+- [x] 8f. Docs (first version written; finish after 8e): `docs/ta-integration/container-lab.md` (start, stop, reset the TA data, known limits);
       link from `README.md` and `howto.md`.
 
-Open in this phase (decide while doing it):
+Decided in this phase: reset between runs = a new SUPI per run, TA volumes never wiped (decisions D38).
+Still open:
 - Pinned container IPs (the TANDEM lab pins UDR .60, webui .61 on `privnet`): needed only if the TA gets
   an allow list. The legacy listener has none.
-- Reset between runs: the TA keeps every owner forever. Decide between a fresh TA volume per run and
-  provisioning a new SUPI per run.
 - RAN: UERANSIM first (already in free5gc-compose, separate gNB and UE containers). OAI gNB/nrUE in
   RF-simulator mode (the TANDEM lab's RAN software) later, as one more override.
 

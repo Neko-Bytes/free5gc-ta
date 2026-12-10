@@ -81,3 +81,8 @@ UDR alone still needs NRF to register; NRF needs MongoDB (`config/nrfcfg.yaml`).
 `dbConnectorType: mongodb` exists in the code, but the MongoDB connect in UDR is commented out in this
 fork (`pkg/service/init.go`, `[MONGO REMOVED]`), so it does not work without code changes.
 The first TA connector (`internal/database/tadb`) was removed in phase 7.
+
+## Run the whole core in Docker (container lab)
+
+UE registration, PDU session and ping with UDR, PCF and webconsole on the TA:
+[container-lab.md](container-lab.md).

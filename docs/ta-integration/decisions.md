@@ -213,3 +213,8 @@ easy comparison). Old MongoDB-only subscribers are copied once with `webconsole 
 (markers prevent a second copy). MongoDB keeps: users (bcrypt hashes), tenants, profiles - the TA cannot
 erase old versions, and these must be erasable; PCF's per-session charging rows (D36); migration markers.
 The integration test harness still seeds MongoDB, only to keep two upstream asserts green.
+
+**D38. Container lab: a new SUPI per run; the TA's volumes are never wiped (2026-12-10).** The TA keeps
+every owner for ever, so re-provisioning a SUPI adds owners. A fresh TA volume per run would avoid that,
+but the TA's MySQL/Trillian volumes belong to the TA's own compose project, which the interop tests and
+the phase 5/6 runs also used (LOG.md); wiping them would lose that history. A new SUPI per run (`nr-ue -i`) costs nothing and keeps old runs auditable.

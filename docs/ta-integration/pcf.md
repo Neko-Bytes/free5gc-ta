@@ -59,4 +59,6 @@ So **CHF is unchanged**: it only ever read the per-session copies (`NFs/chf/pkg/
 
 `internal/tadata/tadata_test.go` (fields and number types as `smpolicy.go` reads them, slice- and
 flow-level charging, unknown subscriber, not connected), `pkg/factory/config_test.go`. The handler
-code itself has no unit test (upstream has none); it is covered by the container lab (phase 8).
+code itself has no unit test (upstream has none); it is covered by the container lab: on 2026-12-10 a
+subscriber with no MongoDB data got its PDU sessions, and PCF wrote per-session charging rows whose
+method and quota came from the TA (LOG.md, container-lab.md).
