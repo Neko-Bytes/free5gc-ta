@@ -212,7 +212,11 @@ func TestGetManySmDataFiltersLikeMongo(t *testing.T) {
 	}
 
 	filter["singleNssai.sst"] = int32(2)
-	if got, _ := c.GetManyFromDB(smDataColl, filter); len(got) != 0 {
+	got, err = c.GetManyFromDB(smDataColl, filter)
+	if err != nil {
+		t.Fatalf("GetManyFromDB sst 2: %v", err)
+	}
+	if len(got) != 0 {
 		t.Errorf("sst 2: got %v, want none", got)
 	}
 }
@@ -229,10 +233,12 @@ func TestGetManySmDataIgnoreCase(t *testing.T) {
 	if err != nil || len(got) != 1 {
 		t.Fatalf("ignore case: got %v (err %v), want 1 record", got, err)
 	}
-	if got, err := c.GetManyFromDBWithArg(smDataColl, filter, mongoapi.COLLATION_STRENGTH_DEFAULT); err != nil || len(got) != 0 {
+	got, err = c.GetManyFromDBWithArg(smDataColl, filter, mongoapi.COLLATION_STRENGTH_DEFAULT)
+	if err != nil || len(got) != 0 {
 		t.Errorf("default collation: got %v (err %v), want none (exact compare)", got, err)
 	}
-	if got, err := c.GetManyFromDB(smDataColl, filter); err != nil || len(got) != 0 {
+	got, err = c.GetManyFromDB(smDataColl, filter)
+	if err != nil || len(got) != 0 {
 		t.Errorf("GetManyFromDB: got %v (err %v), want none (exact compare)", got, err)
 	}
 	_, err = c.GetManyFromDBWithArg(smDataColl, filter, mongoapi.COLLATION_STRENGTH_IGNORE_DIACRITICS_AND_CASE)

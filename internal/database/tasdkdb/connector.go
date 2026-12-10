@@ -380,22 +380,28 @@ func (c *Connector) JSONPatchExtendDataToDB(coll string, filter bson.M, patchJSO
 		if current == nil {
 			return nil, fmt.Errorf("patch %s: %w", name, tastore.ErrNotFound)
 		}
-		var doc map[string]json.RawMessage
-		if err := json.Unmarshal(current, &doc); err != nil {
-			return nil, fmt.Errorf("existing %s is not a JSON object: %w", name, err)
-		}
-		field := doc[dataName]
-		if len(field) == 0 || string(field) == "null" {
-			field = json.RawMessage(`{}`)
-		}
-		patched, err := patch.Apply(field)
-		if err != nil {
-			return nil, err
-		}
-		doc[dataName] = patched
-		return json.Marshal(doc)
+		return patchField(current, dataName, patch)
 	})
 	return err
+}
+
+// patchField applies patch to the field dataName of the JSON object record and returns
+// the whole record. A missing or null field counts as an empty object.
+func patchField(record []byte, dataName string, patch jsonpatch.Patch) ([]byte, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(record, &doc); err != nil {
+		return nil, fmt.Errorf("record is not a JSON object: %w", err)
+	}
+	field := doc[dataName]
+	if len(field) == 0 || string(field) == "null" {
+		field = json.RawMessage(`{}`)
+	}
+	patched, err := patch.Apply(field)
+	if err != nil {
+		return nil, fmt.Errorf("patch %s: %w", dataName, err)
+	}
+	doc[dataName] = patched
+	return json.Marshal(doc)
 }
 
 // GetManyFromDB lists the records of a collection that match the filter, comparing
