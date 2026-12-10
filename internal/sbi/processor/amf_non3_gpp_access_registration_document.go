@@ -16,6 +16,7 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi/models"
+	"github.com/free5gc/udr/internal/database"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
 	"github.com/free5gc/util/metrics/sbi"
@@ -30,7 +31,7 @@ func (p *Processor) AmfContextNon3gppProcedure(
 	var origValue, newValue map[string]interface{}
 	if origValue, newValue, err = p.PatchDataToDBAndNotify(collName, ueId, patchItem, filter); err != nil {
 		logger.DataRepoLog.Errorf("AmfContextNon3gppProcedure err: %+v", err)
-		pd := util.ProblemDetailsSystemFailure(err.Error())
+		pd := database.ProblemFor(err)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
 		return
@@ -49,6 +50,10 @@ func (p *Processor) CreateAmfContextNon3gppProcedure(
 
 	if _, err := p.PutDataToDB(collName, filter, putData); err != nil {
 		logger.DataRepoLog.Errorf("CreateAmfContextNon3gppProcedure err: %+v", err)
+		pd := database.ProblemFor(err)
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
 	}
 
 	c.Data(http.StatusNoContent, "application/json", nil)

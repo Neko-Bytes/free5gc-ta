@@ -57,3 +57,12 @@ func NewDbConnector(dbName factory.DbType) DbConnector {
 		return nil
 	}
 }
+
+// ProblemFor turns the error of a write (PutDataToDB, PatchDataToDBAndNotify,
+// MergePatchDataToDB, ...) into the ProblemDetails a Nudr handler answers: 404
+// USER_NOT_FOUND / DATA_NOT_FOUND, 403 MODIFY_NOT_ALLOWED for a patch that cannot
+// be applied, 500 SYSTEM_FAILURE otherwise. Reads get theirs from GetDataFromDB.
+// Errors of the MongoDB connector all map to 500.
+func ProblemFor(err error) *models.ProblemDetails {
+	return tasdkdb.Problem(err)
+}

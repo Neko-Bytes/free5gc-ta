@@ -46,6 +46,9 @@ var (
 	ErrUserNotFound = errors.New("tasdkdb: user not found")
 	// ErrNotSupported: the operation is not UDR's job in this design.
 	ErrNotSupported = errors.New("tasdkdb: not supported")
+	// ErrBadPatch: the patch cannot be decoded or applied to the stored record
+	// (Nudr: 403 MODIFY_NOT_ALLOWED, as upstream answered every PATCH failure).
+	ErrBadPatch = errors.New("tasdkdb: patch cannot be applied")
 )
 
 // Config is what Connect needs. pkg/service fills it from udrcfg.yaml.
@@ -190,13 +193,16 @@ func (c *Connector) resolve(ctx context.Context, coll string, filter bson.M) (ta
 	return t, nil
 }
 
-// problem turns an error into the ProblemDetails a Nudr handler returns.
-func problem(err error) *models.ProblemDetails {
+// Problem turns an error of this connector into the ProblemDetails a Nudr handler
+// returns, for reads and writes.
+func Problem(err error) *models.ProblemDetails {
 	switch {
 	case errors.Is(err, ErrUserNotFound):
 		return util.ProblemDetailsNotFound("USER_NOT_FOUND")
 	case errors.Is(err, tastore.ErrNotFound):
 		return util.ProblemDetailsNotFound("DATA_NOT_FOUND")
+	case errors.Is(err, ErrBadPatch):
+		return util.ProblemDetailsModifyNotAllowed("")
 	default:
 		// TA down, access denied, unknown collection, bad data: our fault, not the client's.
 		logger.DataRepoLog.Errorf("[tasdkdb] %v", err)
@@ -213,19 +219,19 @@ func (c *Connector) GetDataFromDB(coll string, filter bson.M) (map[string]interf
 	ctx := opCtx()
 	t, err := c.resolve(ctx, coll, filter)
 	if err != nil {
-		return nil, problem(err)
+		return nil, Problem(err)
 	}
 	name, err := t.res.Key(t.params)
 	if err != nil {
-		return nil, problem(err)
+		return nil, Problem(err)
 	}
 	data, err := t.b.store.Get(ctx, t.key(name))
 	if err != nil {
-		return nil, problem(err)
+		return nil, Problem(err)
 	}
 	var out map[string]interface{}
 	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, problem(fmt.Errorf("tasdkdb: %s %s is not a JSON object: %w", coll, name, err))
+		return nil, Problem(fmt.Errorf("tasdkdb: %s %s is not a JSON object: %w", coll, name, err))
 	}
 	return out, nil
 }
@@ -291,14 +297,18 @@ func (c *Connector) PatchDataToDBAndNotify(coll string, _ string, patchItem []mo
 	}
 	patch, err := jsonpatch.DecodePatch(patchJSON)
 	if err != nil {
-		return nil, nil, fmt.Errorf("tasdkdb patch: %w", err)
+		return nil, nil, fmt.Errorf("%w: %w", ErrBadPatch, err)
 	}
 
 	before, after, err := t.b.store.Update(ctx, t.key(name), t.res.Type, func(current []byte) ([]byte, error) {
 		if current == nil {
 			return nil, fmt.Errorf("patch %s: %w", name, tastore.ErrNotFound)
 		}
-		return patch.Apply(current)
+		out, aerr := patch.Apply(current)
+		if aerr != nil {
+			return nil, fmt.Errorf("%w: %w", ErrBadPatch, aerr)
+		}
+		return out, nil
 	})
 	if err != nil {
 		return nil, nil, err
@@ -364,7 +374,11 @@ func (c *Connector) MergePatchDataToDB(coll string, filter bson.M, patch map[str
 		if current == nil {
 			return nil, nil
 		}
-		return jsonpatch.MergePatch(current, patchJSON)
+		out, merr := jsonpatch.MergePatch(current, patchJSON)
+		if merr != nil {
+			return nil, fmt.Errorf("%w: %w", ErrBadPatch, merr)
+		}
+		return out, nil
 	})
 	return err
 }
@@ -387,7 +401,7 @@ func (c *Connector) JSONPatchExtendDataToDB(coll string, filter bson.M, patchJSO
 	}
 	patch, err := jsonpatch.DecodePatch(patchJSON)
 	if err != nil {
-		return fmt.Errorf("tasdkdb patch %s: %w", name, err)
+		return fmt.Errorf("%w: %s: %w", ErrBadPatch, name, err)
 	}
 	_, _, err = t.b.store.Update(ctx, t.key(name), t.res.Type, func(current []byte) ([]byte, error) {
 		if current == nil {
@@ -411,7 +425,7 @@ func patchField(record []byte, dataName string, patch jsonpatch.Patch) ([]byte, 
 	}
 	patched, err := patch.Apply(field)
 	if err != nil {
-		return nil, fmt.Errorf("patch %s: %w", dataName, err)
+		return nil, fmt.Errorf("%w: %s: %w", ErrBadPatch, dataName, err)
 	}
 	doc[dataName] = patched
 	return json.Marshal(doc)

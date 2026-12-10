@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/bson"
 
+	"github.com/free5gc/udr/internal/database"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/util/metrics/sbi"
 	// [MONGO REMOVED] // [MONGO REMOVED] "github.com/free5gc/util/mongoapi"
@@ -26,6 +27,10 @@ func (p *Processor) CreateAuthenticationStatusProcedure(c *gin.Context, collName
 
 	if _, err := p.PutDataToDB(collName, filter, putData); err != nil {
 		logger.DataRepoLog.Errorf("CreateAuthenticationStatusProcedure err: %+v", err)
+		pd := database.ProblemFor(err)
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
 	}
 
 	c.Status(http.StatusNoContent)

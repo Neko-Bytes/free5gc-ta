@@ -265,7 +265,7 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPatchProcedure(c *gin.C
 	if err := p.JSONPatchExtendDataToDB(collName, filter, patchJSON,
 		"operatorSpecificDataContainerMap"); err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdOperatorSpecificDataPatchProcedure err: %+v", err)
-		pd := util.ProblemDetailsModifyNotAllowed("")
+		pd := db.ProblemFor(err)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
 		return
@@ -284,6 +284,10 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPutProcedure(c *gin.Con
 	_, err := p.PutDataToDB(collName, filter, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdOperatorSpecificDataPutProcedure err: %+v", err)
+		pd := db.ProblemFor(err)
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
 	}
 	c.Status(http.StatusOK)
 }
@@ -382,12 +386,14 @@ func (p *Processor) PolicyDataUesUeIdSmDataPatchProcedure(c *gin.Context, collNa
 ) {
 	filter := bson.M{"ueId": ueId}
 
-	successAll := true
+	var firstErr error // the first failed merge decides the answer
 	for k, usageMonData := range UsageMonData {
 		limitId := k
 		filterTmp := bson.M{"ueId": ueId, "limitId": limitId}
 		if err := p.MergePatchDataToDB(collName, filterTmp, util.ToBsonM(usageMonData)); err != nil {
-			successAll = false
+			if firstErr == nil {
+				firstErr = err
+			}
 		} else {
 			var usageMonData models.UsageMonData
 			usageMonDataBsonM, pd := p.GetDataFromDB(collName, filter)
@@ -404,7 +410,7 @@ func (p *Processor) PolicyDataUesUeIdSmDataPatchProcedure(c *gin.Context, collNa
 		}
 	}
 
-	if successAll {
+	if firstErr == nil {
 		smPolicyDataBsonM, pd := p.GetDataFromDB(collName, filter)
 		if pd != nil {
 			logger.DataRepoLog.Errorf("PolicyDataUesUeIdSmDataPatchProcedure err: %s", pd.Detail)
@@ -436,8 +442,10 @@ func (p *Processor) PolicyDataUesUeIdSmDataPatchProcedure(c *gin.Context, collNa
 		}
 		PreHandlePolicyDataChangeNotification(ueId, "", smPolicyData)
 		c.Status(http.StatusNoContent)
+		return
 	}
-	pd := util.ProblemDetailsModifyNotAllowed("")
+	logger.DataRepoLog.Errorf("PolicyDataUesUeIdSmDataPatchProcedure err: %+v", firstErr)
+	pd := db.ProblemFor(firstErr)
 	c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 	c.JSON(int(pd.Status), pd)
 }
@@ -507,7 +515,7 @@ func (p *Processor) PolicyDataUesUeIdUePolicySetPatchProcedure(c *gin.Context, c
 
 	if err := p.MergePatchDataToDB(collName, filter, patchData); err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdUePolicySetPatchProcedure err: %+v", err)
-		pd := util.ProblemDetailsModifyNotAllowed("")
+		pd := db.ProblemFor(err)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
 		return
@@ -542,10 +550,14 @@ func (p *Processor) PolicyDataUesUeIdUePolicySetPutProcedure(c *gin.Context, col
 	existed, err := p.PutDataToDB(collName, filter, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdUePolicySetPutProcedure err: %+v", err)
-		c.Status(http.StatusInternalServerError)
+		pd := db.ProblemFor(err)
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
 	}
 	if existed {
 		c.Status(http.StatusNoContent)
+		return
 	}
 	c.JSON(http.StatusCreated, putData)
 }

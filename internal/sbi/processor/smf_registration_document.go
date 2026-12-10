@@ -17,6 +17,7 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi/models"
+	"github.com/free5gc/udr/internal/database"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
 	"github.com/free5gc/util/metrics/sbi"
@@ -34,9 +35,9 @@ func (p *Processor) CreateSmfContextNon3gppProcedure(c *gin.Context, SmfRegistra
 	existed, err := p.PutDataToDB(collName, filter, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("CreateSmfContextNon3gppProcedure err: %+v", err)
-		problemDetails := util.ProblemDetailsSystemFailure(err.Error())
+		problemDetails := database.ProblemFor(err)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
-		c.JSON(http.StatusInternalServerError, problemDetails)
+		c.JSON(int(problemDetails.Status), problemDetails)
 		return
 	}
 

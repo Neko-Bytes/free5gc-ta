@@ -187,11 +187,45 @@ func TestPatchInvalidPathFailsAndWritesNothing(t *testing.T) {
 	_, _, err := c.PatchDataToDBAndNotify(authColl, ue, []models.PatchItem{
 		{Op: models.PatchOperation_REPLACE, Path: "/missing/field", Value: 1},
 	}, bson.M{"ueId": ue})
-	if err == nil {
-		t.Fatalf("Patch on a missing path: no error")
+	if !errors.Is(err, ErrBadPatch) {
+		t.Fatalf("Patch on a missing path: error = %v, want ErrBadPatch", err)
 	}
+	wantProblem(t, Problem(err), http.StatusForbidden, "MODIFY_NOT_ALLOWED")
 	if b.Writes() != writes {
 		t.Errorf("failed Patch wrote to the TA")
+	}
+}
+
+// Write errors reach the Nudr client as these answers (database.ProblemFor uses Problem).
+func TestProblemForWriteErrors(t *testing.T) {
+	tests := map[string]struct {
+		err    error
+		status int32
+		cause  string
+	}{
+		"unknown subscriber": {fmt.Errorf("put: %w", ErrUserNotFound), http.StatusNotFound, "USER_NOT_FOUND"},
+		"missing record":     {fmt.Errorf("patch: %w", tastore.ErrNotFound), http.StatusNotFound, "DATA_NOT_FOUND"},
+		"bad patch":          {fmt.Errorf("%w: test", ErrBadPatch), http.StatusForbidden, "MODIFY_NOT_ALLOWED"},
+		"not connected":      {ErrNotConnected, http.StatusInternalServerError, "SYSTEM_FAILURE"},
+		"TA failure":         {errors.New("TA down"), http.StatusInternalServerError, "SYSTEM_FAILURE"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) { wantProblem(t, Problem(tc.err), tc.status, tc.cause) })
+	}
+}
+
+func TestJSONPatchExtendBadPatchWritesNothing(t *testing.T) {
+	c, b := newTestConnector(t)
+	coll := "policyData.ues.operatorSpecificData"
+	b.SetRaw(ueLoc(schema.CatPolicyData, "operatorSpecificData"), []byte(`{"operatorSpecificDataContainerMap":{}}`))
+	writes := b.Writes()
+	err := c.JSONPatchExtendDataToDB(coll, bson.M{"ueId": ue},
+		[]byte(`[{"op":"remove","path":"/missing"}]`), "operatorSpecificDataContainerMap")
+	if !errors.Is(err, ErrBadPatch) {
+		t.Fatalf("error = %v, want ErrBadPatch", err)
+	}
+	if b.Writes() != writes {
+		t.Errorf("failed patch wrote to the TA")
 	}
 }
 
