@@ -71,7 +71,7 @@ type Configuration struct {
 	NfInstanceId    string             `yaml:"nfInstanceId,omitempty" valid:"optional,uuidv4"`
 	Sbi             *Sbi               `yaml:"sbi" valid:"required"`
 	Metrics         *Metrics           `yaml:"metrics,omitempty" valid:"optional"`
-	DbConnectorType DbType             `yaml:"dbConnectorType" valid:"required,in(mongodb|trust-anchor|trust-anchor-sdk)"`
+	DbConnectorType DbType             `yaml:"dbConnectorType" valid:"required,in(trust-anchor|trust-anchor-sdk)"`
 	Mongodb         *Mongodb           `yaml:"mongodb" valid:"optional"`
 	TrustAnchor     *TrustAnchorConfig `yaml:"trustAnchor" valid:"optional"`
 	NrfUri          string             `yaml:"nrfUri" valid:"url,required"`
@@ -134,18 +134,39 @@ func (c *Configuration) validate() (bool, error) {
 		}
 	}
 
-	if c.UsesTrustAnchor() {
-		// No default address: in a container "localhost" would be the UDR itself.
-		if c.TrustAnchor == nil || c.TrustAnchor.Addr == "" {
-			return false, fmt.Errorf("dbConnectorType %s needs configuration.trustAnchor.addr", c.DbConnectorType)
-		}
-		if c.TrustAnchor.CallTimeout < 0 {
-			return false, fmt.Errorf("configuration.trustAnchor.callTimeout must not be negative")
-		}
+	// Only the trust anchor: this fork removed UDR's MongoDB connect (pkg/service/init.go,
+	// [MONGO REMOVED]), so "mongodb" would start a UDR that fails every request.
+	if !c.UsesTrustAnchor() {
+		return false, fmt.Errorf("dbConnectorType %q is not supported: this UDR stores its data in the "+
+			"trust anchor only (use %q; see docs/ta-integration/udr.md)", c.DbConnectorType, DbTypeTrustAnchor)
+	}
+	// No default address: in a container "localhost" would be the UDR itself.
+	if c.TrustAnchor == nil || c.TrustAnchor.Addr == "" {
+		return false, fmt.Errorf("dbConnectorType %s needs configuration.trustAnchor.addr", c.DbConnectorType)
+	}
+	if c.TrustAnchor.CallTimeout < 0 {
+		return false, fmt.Errorf("configuration.trustAnchor.callTimeout must not be negative")
+	}
+	if err := checkUnit("callTimeout", c.TrustAnchor.CallTimeout); err != nil {
+		return false, err
+	}
+	if err := checkUnit("phonebookCacheTtl", c.TrustAnchor.PhonebookCacheTTL); err != nil {
+		return false, err
 	}
 
 	result, err := govalidator.ValidateStruct(c)
 	return result, appendInvalid(err)
+}
+
+// minDuration: a smaller positive value is almost surely a number written without a unit
+// (YAML "2" is 2ns, not 2s).
+const minDuration = time.Millisecond
+
+func checkUnit(name string, d time.Duration) error {
+	if d > 0 && d < minDuration {
+		return fmt.Errorf("configuration.trustAnchor.%s is %v: write it with a unit, e.g. \"2s\"", name, d)
+	}
+	return nil
 }
 
 func (c *Config) GetNfInstanceId() string {

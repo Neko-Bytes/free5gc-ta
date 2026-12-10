@@ -25,13 +25,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	jsonpatch "github.com/evanphx/json-patch/v5"
-	"go.mongodb.org/mongo-driver/bson"
-
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/directory"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/schema"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/tastore"
+	jsonpatch "github.com/evanphx/json-patch/v5"
+	"go.mongodb.org/mongo-driver/bson"
+
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
@@ -165,7 +165,7 @@ func (c *Connector) resolve(ctx context.Context, coll string, filter bson.M) (ta
 		e, err := b.dir.Lookup(ctx, ueID)
 		if errors.Is(err, directory.ErrNotFound) {
 			// Not wrapped: directory.ErrNotFound == tastore.ErrNotFound would read as DATA_NOT_FOUND.
-			return target{}, fmt.Errorf("%w: %s", ErrUserNotFound, ueID)
+			return target{}, fmt.Errorf("%w: no phonebook entry", ErrUserNotFound)
 		}
 		if err != nil {
 			return target{}, err
@@ -242,8 +242,8 @@ func (c *Connector) PutDataToDB(coll string, filter bson.M, data map[string]inte
 	before, _, err := t.b.store.Update(ctx, t.key(name), t.res.Type, func(current []byte) ([]byte, error) {
 		merged := map[string]interface{}{}
 		if current != nil {
-			if err := json.Unmarshal(current, &merged); err != nil {
-				return nil, fmt.Errorf("existing %s is not a JSON object: %w", name, err)
+			if uerr := json.Unmarshal(current, &merged); uerr != nil {
+				return nil, fmt.Errorf("existing %s is not a JSON object: %w", name, uerr)
 			}
 		}
 		for k, v := range data {
@@ -476,8 +476,8 @@ func (c *Connector) getMany(coll string, filter bson.M, foldCase bool) ([]map[st
 
 // DeleteOwnerFromDB is not UDR's job: subscribers are added and removed by the
 // provisioning side (webconsole, tasdk/provision). No UDR handler calls it.
-func (c *Connector) DeleteOwnerFromDB(ueID string) error {
-	return fmt.Errorf("%w: DeleteOwnerFromDB(%s): remove subscribers via the webconsole", ErrNotSupported, ueID)
+func (c *Connector) DeleteOwnerFromDB(_ string) error {
+	return fmt.Errorf("%w: DeleteOwnerFromDB: remove subscribers via the webconsole", ErrNotSupported)
 }
 
 // paramsFrom keeps the simple top-level filter values as strings.

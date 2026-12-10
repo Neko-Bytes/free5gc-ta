@@ -23,8 +23,9 @@ import (
 	"github.com/free5gc/udr/pkg/factory"
 	"github.com/free5gc/util/metrics"
 	"github.com/free5gc/util/metrics/utils"
-	// [MONGO REMOVED] "github.com/free5gc/util/mongoapi"
 )
+
+// [MONGO REMOVED] import "github.com/free5gc/util/mongoapi" (UDR uses the trust anchor only)
 
 type UdrApp struct {
 	cfg    *factory.Config

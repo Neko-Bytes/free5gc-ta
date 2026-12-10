@@ -61,30 +61,55 @@ func TestTrustAnchorSDKNeedsAddr(t *testing.T) {
 }
 
 func TestConnectorTypes(t *testing.T) {
+	// mongodb is refused: its connect was removed, the UDR would fail every request.
 	c := validConfiguration()
 	c.DbConnectorType = "mongodb"
-	c.TrustAnchor = nil
-	if ok, err := c.validate(); !ok || err != nil {
-		t.Errorf("mongodb rejected: %v", err)
+	if ok, err := c.validate(); ok || err == nil || !strings.Contains(err.Error(), "not supported") {
+		t.Errorf("mongodb accepted (ok=%v, err=%v)", ok, err)
 	}
 	// Both names select the trust anchor, and both need its address.
 	for _, typ := range []DbType{DbTypeTrustAnchor, DbTypeTrustAnchorSDK} {
-		c := validConfiguration()
-		c.DbConnectorType = typ
-		if !c.UsesTrustAnchor() {
+		tc := validConfiguration()
+		tc.DbConnectorType = typ
+		if !tc.UsesTrustAnchor() {
 			t.Errorf("%s: UsesTrustAnchor = false", typ)
 		}
-		if ok, err := c.validate(); !ok || err != nil {
+		if ok, err := tc.validate(); !ok || err != nil {
 			t.Errorf("%s rejected: %v", typ, err)
 		}
-		c.TrustAnchor = nil
-		if ok, _ := c.validate(); ok {
+		tc.TrustAnchor = nil
+		if ok, err := tc.validate(); ok || err == nil {
 			t.Errorf("%s without trustAnchor.addr accepted", typ)
 		}
 	}
 	c = validConfiguration()
 	c.DbConnectorType = "postgres"
-	if ok, _ := c.validate(); ok {
+	if ok, err := c.validate(); ok || err == nil {
 		t.Errorf("unknown dbConnectorType accepted")
+	}
+}
+
+// A duration without a unit is read as nanoseconds; such values are refused.
+func TestDurationsNeedAUnit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		yaml string
+		ok   bool
+	}{
+		"callTimeout 2s":         {"callTimeout: 2s", true},
+		"callTimeout 2":          {"callTimeout: 2", false},
+		"callTimeout 0 default":  {"callTimeout: 0", true},
+		"cacheTtl 30s":           {"phonebookCacheTtl: 30s", true},
+		"cacheTtl 30":            {"phonebookCacheTtl: 30", false},
+		"cacheTtl -1s cache off": {"phonebookCacheTtl: -1s", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := validConfiguration()
+			if err := yaml.Unmarshal([]byte("addr: x:9000\n"+tc.yaml), c.TrustAnchor); err != nil {
+				t.Fatalf("yaml: %v", err)
+			}
+			if ok, err := c.validate(); ok != tc.ok {
+				t.Errorf("validate = (%v, %v), want ok=%v", ok, err, tc.ok)
+			}
+		})
 	}
 }

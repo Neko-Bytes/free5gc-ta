@@ -5,15 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
-
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/directory"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/schema"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/tastore"
+	"go.mongodb.org/mongo-driver/bson"
+
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/mongoapi"
 )
@@ -65,7 +66,8 @@ func TestNotConnectedIs500(t *testing.T) {
 	c := New()
 	_, pd := c.GetDataFromDB(authColl, bson.M{"ueId": ue})
 	wantProblem(t, pd, http.StatusInternalServerError, "SYSTEM_FAILURE")
-	if _, err := c.GetManyFromDB(smDataColl, bson.M{"ueId": ue, "servingPlmnId": "20893"}); !errors.Is(err, ErrNotConnected) {
+	_, err := c.GetManyFromDB(smDataColl, bson.M{"ueId": ue, "servingPlmnId": "20893"})
+	if !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("GetManyFromDB error = %v, want ErrNotConnected", err)
 	}
 }
@@ -73,7 +75,8 @@ func TestNotConnectedIs500(t *testing.T) {
 // Data provisioned by today's webconsole (raw JSON, no envelope) must be readable.
 func TestGetLegacyAuthSubscription(t *testing.T) {
 	c, b := newTestConnector(t)
-	b.SetRaw(ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"authenticationMethod":"5G_AKA","sequenceNumber":{"sqn":"000000000023"}}`))
+	b.SetRaw(ueLoc(schema.CatSubscriptionData, "auth"),
+		[]byte(`{"authenticationMethod":"5G_AKA","sequenceNumber":{"sqn":"000000000023"}}`))
 
 	got, pd := c.GetDataFromDB(authColl, bson.M{"ueId": ue})
 	if pd != nil {
@@ -134,7 +137,8 @@ func TestPutReportsExistedAndMergesLikeMongo(t *testing.T) {
 func TestPutUnknownUserCreatesNoOwner(t *testing.T) {
 	c, b := newTestConnector(t)
 	writes := b.Writes()
-	_, err := c.PutDataToDB(amDataColl, bson.M{"ueId": "imsi-new", "servingPlmnId": "20893"}, map[string]interface{}{"a": 1})
+	_, err := c.PutDataToDB(amDataColl, bson.M{"ueId": "imsi-new", "servingPlmnId": "20893"},
+		map[string]interface{}{"a": 1})
 	if !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("Put error = %v, want ErrUserNotFound", err)
 	}
@@ -456,5 +460,19 @@ func TestDeleteOneReportsErrors(t *testing.T) {
 	b.SetErr(fmt.Errorf("simulated: %w", taconn.ErrUnavailable))
 	if err := c.DeleteOneFromDB(amDataColl, filter); !errors.Is(err, taconn.ErrUnavailable) {
 		t.Errorf("delete with TA down: %v, want ErrUnavailable", err)
+	}
+}
+
+// A TA failure answers 500, and neither the answer nor the error text carries the SUPI
+// (the phonebook key "ue-map/<SUPI>" would otherwise reach the log and the Detail).
+func TestTAErrorDoesNotLeakTheSUPI(t *testing.T) {
+	c, b := newTestConnector(t)
+	b.SetErr(fmt.Errorf("simulated: %w", taconn.ErrUnavailable))
+	_, pd := c.GetDataFromDB(amDataColl, bson.M{"ueId": ue, "servingPlmnId": "20893"})
+	if pd == nil || pd.Status != 500 {
+		t.Fatalf("problem = %+v, want 500", pd)
+	}
+	if strings.Contains(pd.Detail, ue) {
+		t.Errorf("Detail contains the SUPI: %q", pd.Detail)
 	}
 }
