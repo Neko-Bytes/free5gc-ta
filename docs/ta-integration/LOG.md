@@ -294,3 +294,16 @@ webconsole with an unchanged copy of `config/webuicfg.yaml`. Login `admin`/`free
 - Checks: tasdk, UDR, webconsole backend: gofmt, vet, `go test -race ./...` green. Test module builds;
   `TestUeTaData` green. Interop tests compile (`-tags=interop`), not run (they write into the TA).
 - Docs: `udr.md` (handler rule, methods, known upstream bugs), `tasdk.md` (tastore rules), D9 corrected.
+
+## 2026-12-10 — Phase 7, step 4: third run; lint
+
+- Third `TestRegistration` run: UDR now answers sm-data for `sd:"fedcba"` with 200 (the D25 fix works;
+  SMF no longer logs "SessionManagementSubscriptionData from UDM is nil"). All UDR calls of the
+  registration went through the TA (auth GET/PATCH, auth-status, am-data, amf-3gpp, smf-selection,
+  smf-registrations, sdm-subscriptions, policy am-data, sm-data).
+- New blocker, not TA: `bin/upf` stopped at start with `open Gtp5g: open link: create: file exists`
+  (a `upfgtp` link left in `UPFns` by an earlier run). Without UPF, SMF has no PFCP association and skips
+  the UPF (`NFs/smf/internal/context/user_plane_information.go:946`), so it reports "UE IP pool
+  exhausted" and the PDU session fails.
+- golangci-lint (new rule): tasdk 0 issues; UDR tasdkdb+service 11 → 7 (removed the `err` shadows in
+  this phase's code; the rest predates it: gci import order, 3 long test lines, one shadow in `PutDataToDB`).
