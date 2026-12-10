@@ -49,7 +49,6 @@ func (p *Processor) CreateAmfContextNon3gppProcedure(
 
 	if _, err := p.PutDataToDB(collName, filter, putData); err != nil {
 		logger.DataRepoLog.Errorf("CreateAmfContextNon3gppProcedure err: %+v", err)
-	} else {
 	}
 
 	c.Data(http.StatusNoContent, "application/json", nil)

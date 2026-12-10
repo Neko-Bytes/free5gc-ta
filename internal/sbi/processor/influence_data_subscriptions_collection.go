@@ -133,7 +133,13 @@ func (p *Processor) ApplicationDataInfluenceDataInfluenceIdDeleteProcedure(
 		}
 	}
 
-	p.DeleteDataFromDB(collName, filter)
+	if err := p.DeleteOneFromDB(collName, filter); err != nil {
+		logger.DataRepoLog.Errorf("InfluIdDelProcedure: %+v", err)
+		pd := util.ProblemDetailsUpspecified(err.Error())
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
+	}
 
 	// Notify the change of influence data
 	PreHandleInfluenceDataUpdateNotification(influenceId, original, nil)

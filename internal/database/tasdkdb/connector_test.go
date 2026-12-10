@@ -335,3 +335,120 @@ func TestParallelPutsDoNotLoseFields(t *testing.T) {
 		t.Errorf("record has %d fields, want 20: updates were lost", len(got))
 	}
 }
+
+const (
+	uePolicySetColl = "policyData.ues.uePolicySet"
+	opSpecColl      = "policyData.ues.operatorSpecificData"
+)
+
+// UePolicySet PATCH is a JSON merge patch (TS 29.519, RFC 7396): nested maps are merged,
+// null removes, other sections stay. A top-level replace would drop "s1" below.
+func TestMergePatchIsRFC7396(t *testing.T) {
+	c, b := newTestConnector(t)
+	filter := bson.M{"ueId": ue}
+	if _, err := c.PutDataToDB(uePolicySetColl, filter, map[string]interface{}{
+		"ueId": ue, "uePolicySections": map[string]interface{}{"s1": "a", "s2": "b"}, "upsis": []interface{}{"x"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.MergePatchDataToDB(uePolicySetColl, filter, map[string]interface{}{
+		"uePolicySections": map[string]interface{}{"s2": "B", "s3": "c"}, "upsis": nil,
+	}); err != nil {
+		t.Fatalf("merge patch: %v", err)
+	}
+	got, pd := c.GetDataFromDB(uePolicySetColl, filter)
+	if pd != nil {
+		t.Fatalf("Get: %+v", pd)
+	}
+	sections, _ := got["uePolicySections"].(map[string]interface{})
+	if sections["s1"] != "a" || sections["s2"] != "B" || sections["s3"] != "c" {
+		t.Errorf("uePolicySections = %v, want s1=a s2=B s3=c", sections)
+	}
+	if _, ok := got["upsis"]; ok {
+		t.Errorf("upsis = %v, want removed by null", got["upsis"])
+	}
+
+	// Patching with what is already there writes nothing (audit log).
+	writes := b.Writes()
+	if err := c.MergePatchDataToDB(uePolicySetColl, filter, map[string]interface{}{"ueId": ue}); err != nil {
+		t.Fatal(err)
+	}
+	if b.Writes() != writes {
+		t.Errorf("no-op merge patch wrote %d times", b.Writes()-writes)
+	}
+}
+
+// Like mongoapi.RestfulAPIMergePatch: a missing record is not an error, nothing is written.
+// An unknown subscriber is an error (UDR never creates owners).
+func TestMergePatchMissingRecordAndUser(t *testing.T) {
+	c, b := newTestConnector(t)
+	if err := c.MergePatchDataToDB(uePolicySetColl, bson.M{"ueId": ue}, map[string]interface{}{"a": 1}); err != nil {
+		t.Fatalf("missing record: %v, want nil", err)
+	}
+	err := c.MergePatchDataToDB(uePolicySetColl, bson.M{"ueId": "imsi-208930000000999"}, map[string]interface{}{"a": 1})
+	if !errors.Is(err, ErrUserNotFound) {
+		t.Errorf("unknown user: %v, want ErrUserNotFound", err)
+	}
+	if b.Writes() != 1 { // the phonebook entry from newTestConnector
+		t.Errorf("%d writes, want only the phonebook entry", b.Writes())
+	}
+}
+
+// Operator-specific data: the patch paths are relative to operatorSpecificDataContainerMap,
+// and the GET handler reads that field (processor/default.go).
+func TestJSONPatchExtendPatchesTheField(t *testing.T) {
+	c, _ := newTestConnector(t)
+	filter := bson.M{"ueId": ue}
+	if _, err := c.PutDataToDB(opSpecColl, filter, map[string]interface{}{
+		"ueId": ue, "operatorSpecificDataContainerMap": map[string]interface{}{"k1": map[string]interface{}{"v": 1}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	patch := []byte(`[{"op":"add","path":"/k2","value":{"v":2}},{"op":"replace","path":"/k1/v","value":10}]`)
+	if err := c.JSONPatchExtendDataToDB(opSpecColl, filter, patch, "operatorSpecificDataContainerMap"); err != nil {
+		t.Fatalf("patch: %v", err)
+	}
+	got, pd := c.GetDataFromDB(opSpecColl, filter)
+	if pd != nil {
+		t.Fatalf("Get: %+v", pd)
+	}
+	m, _ := got["operatorSpecificDataContainerMap"].(map[string]interface{})
+	k1, _ := m["k1"].(map[string]interface{})
+	k2, _ := m["k2"].(map[string]interface{})
+	if k1["v"] != float64(10) || k2["v"] != float64(2) {
+		t.Errorf("container map = %v, want k1.v=10 k2.v=2", m)
+	}
+	if _, top := got["k2"]; top || got["ueId"] != ue {
+		t.Errorf("record = %v: patch must stay inside the field, ueId kept", got)
+	}
+
+	if err := c.JSONPatchExtendDataToDB(opSpecColl, filter, []byte(`[{"op":"remove","path":"/nope"}]`),
+		"operatorSpecificDataContainerMap"); err == nil {
+		t.Error("invalid patch: no error")
+	}
+}
+
+func TestJSONPatchExtendMissingRecordFails(t *testing.T) {
+	c, b := newTestConnector(t)
+	err := c.JSONPatchExtendDataToDB(opSpecColl, bson.M{"ueId": ue}, []byte(`[{"op":"add","path":"/k","value":1}]`),
+		"operatorSpecificDataContainerMap")
+	if !errors.Is(err, tastore.ErrNotFound) || b.Writes() != 1 {
+		t.Errorf("err = %v, writes = %d; want ErrNotFound and no write", err, b.Writes())
+	}
+}
+
+// A TA failure on delete must reach the handler (influence data DELETE answers 500).
+func TestDeleteOneReportsErrors(t *testing.T) {
+	c, b := newTestConnector(t)
+	filter := bson.M{"ueId": ue, "servingPlmnId": "20893"}
+	if err := c.DeleteOneFromDB(amDataColl, filter); err != nil {
+		t.Fatalf("delete missing: %v, want nil", err)
+	}
+	if _, err := c.PutDataToDB(amDataColl, filter, map[string]interface{}{"a": 1}); err != nil {
+		t.Fatal(err)
+	}
+	b.SetErr(fmt.Errorf("simulated: %w", taconn.ErrUnavailable))
+	if err := c.DeleteOneFromDB(amDataColl, filter); !errors.Is(err, taconn.ErrUnavailable) {
+		t.Errorf("delete with TA down: %v, want ErrUnavailable", err)
+	}
+}

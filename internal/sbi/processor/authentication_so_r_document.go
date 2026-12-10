@@ -26,7 +26,6 @@ func (p *Processor) CreateAuthenticationSoRProcedure(c *gin.Context, collName st
 
 	if _, err := p.PutDataToDB(collName, filter, putData); err != nil {
 		logger.DataRepoLog.Errorf("CreateAuthenticationSoRProcedure err: %+v", err)
-	} else {
 	}
 
 	c.Status(http.StatusNoContent)

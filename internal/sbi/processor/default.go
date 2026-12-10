@@ -253,8 +253,17 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPatchProcedure(c *gin.C
 ) {
 	filter := bson.M{"ueId": ueId}
 
-	_, _, err := p.PatchDataToDBAndNotify(collName, ueId, patchItem, filter)
+	patchJSON, err := json.Marshal(patchItem)
 	if err != nil {
+		logger.DataRepoLog.Errorf("PolicyDataUesUeIdOperatorSpecificDataPatchProcedure err: %+v", err)
+		pd := util.ProblemDetailsModifyNotAllowed("")
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
+	}
+
+	if err := p.JSONPatchExtendDataToDB(collName, filter, patchJSON,
+		"operatorSpecificDataContainerMap"); err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdOperatorSpecificDataPatchProcedure err: %+v", err)
 		pd := util.ProblemDetailsModifyNotAllowed("")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -275,7 +284,6 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPutProcedure(c *gin.Con
 	_, err := p.PutDataToDB(collName, filter, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdOperatorSpecificDataPutProcedure err: %+v", err)
-	} else {
 	}
 	c.Status(http.StatusOK)
 }
@@ -378,7 +386,7 @@ func (p *Processor) PolicyDataUesUeIdSmDataPatchProcedure(c *gin.Context, collNa
 	for k, usageMonData := range UsageMonData {
 		limitId := k
 		filterTmp := bson.M{"ueId": ueId, "limitId": limitId}
-		if _, err := p.PutDataToDB(collName, filterTmp, util.ToBsonM(usageMonData)); err != nil {
+		if err := p.MergePatchDataToDB(collName, filterTmp, util.ToBsonM(usageMonData)); err != nil {
 			successAll = false
 		} else {
 			var usageMonData models.UsageMonData
@@ -497,13 +505,12 @@ func (p *Processor) PolicyDataUesUeIdUePolicySetPatchProcedure(c *gin.Context, c
 	patchData["ueId"] = ueId
 	filter := bson.M{"ueId": ueId}
 
-	if _, err := p.PutDataToDB(collName, filter, patchData); err != nil {
+	if err := p.MergePatchDataToDB(collName, filter, patchData); err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdUePolicySetPatchProcedure err: %+v", err)
 		pd := util.ProblemDetailsModifyNotAllowed("")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
 		return
-	} else {
 	}
 
 	var uePolicySet models.UePolicySet
@@ -536,7 +543,6 @@ func (p *Processor) PolicyDataUesUeIdUePolicySetPutProcedure(c *gin.Context, col
 	if err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdUePolicySetPutProcedure err: %+v", err)
 		c.Status(http.StatusInternalServerError)
-	} else {
 	}
 	if existed {
 		c.Status(http.StatusNoContent)

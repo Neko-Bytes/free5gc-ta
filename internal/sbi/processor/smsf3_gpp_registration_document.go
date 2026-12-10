@@ -32,7 +32,6 @@ func (p *Processor) CreateSmsfContext3gppProcedure(
 	_, err := p.PutDataToDB(collName, filter, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("CreateSmsfContext3gppProcedure err: %+v", err)
-	} else {
 	}
 
 	c.Status(http.StatusNoContent)

@@ -49,7 +49,6 @@ func (p *Processor) CreateAmfContext3gppProcedure(c *gin.Context, collName strin
 
 	if _, err := p.PutDataToDB(collName, filter, putData); err != nil {
 		logger.DataRepoLog.Errorf("CreateAmfContext3gppProcedure err: %+v", err)
-	} else {
 	}
 	c.Status(http.StatusNoContent)
 }

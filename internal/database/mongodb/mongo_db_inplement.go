@@ -100,3 +100,17 @@ func (m MongoDbConnector) GetManyFromDBWithArg(collName string, filter bson.M, s
 func (m MongoDbConnector) DeleteOwnerFromDB(ueId string) error {
 	return nil
 }
+
+func (m MongoDbConnector) MergePatchDataToDB(collName string, filter bson.M, patch map[string]interface{}) error {
+	return mongoapi.RestfulAPIMergePatch(collName, filter, patch)
+}
+
+func (m MongoDbConnector) JSONPatchExtendDataToDB(
+	collName string, filter bson.M, patchJSON []byte, dataName string,
+) error {
+	return mongoapi.RestfulAPIJSONPatchExtend(collName, filter, patchJSON, dataName)
+}
+
+func (m MongoDbConnector) DeleteOneFromDB(collName string, filter bson.M) error {
+	return mongoapi.RestfulAPIDeleteOne(collName, filter)
+}

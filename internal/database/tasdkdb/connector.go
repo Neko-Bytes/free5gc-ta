@@ -300,22 +300,102 @@ func (c *Connector) PatchDataToDBAndNotify(coll string, _ string, patchItem []mo
 }
 
 // DeleteDataFromDB deletes one record. The interface has no error result, so errors
-// are logged.
+// are logged. Handlers that must report a failure use DeleteOneFromDB.
 func (c *Connector) DeleteDataFromDB(coll string, filter bson.M) {
+	err := c.DeleteOneFromDB(coll, filter)
+	switch {
+	case errors.Is(err, ErrUserNotFound):
+		logger.DataRepoLog.Warnf("[tasdkdb] %v", err)
+	case err != nil:
+		logger.DataRepoLog.Errorf("[tasdkdb] %v", err)
+	}
+}
+
+// DeleteOneFromDB deletes one record. Like MongoDB, deleting a missing record is not
+// an error (and writes nothing).
+func (c *Connector) DeleteOneFromDB(coll string, filter bson.M) error {
 	ctx := opCtx()
 	t, err := c.resolve(ctx, coll, filter)
 	if err != nil {
-		logger.DataRepoLog.Warnf("[tasdkdb] delete %s: %v", coll, err)
-		return
+		return fmt.Errorf("tasdkdb delete %s: %w", coll, err)
 	}
 	name, err := t.res.Key(t.params)
 	if err != nil {
-		logger.DataRepoLog.Errorf("[tasdkdb] delete %s: %v", coll, err)
-		return
+		return fmt.Errorf("tasdkdb delete %s: %w", coll, err)
 	}
 	if _, err := t.b.store.Delete(ctx, t.key(name)); err != nil {
-		logger.DataRepoLog.Errorf("[tasdkdb] delete %s %s: %v", coll, name, err)
+		return fmt.Errorf("tasdkdb delete %s %s: %w", coll, name, err)
 	}
+	return nil
+}
+
+// MergePatchDataToDB applies a JSON merge patch (RFC 7396) to one record: nested
+// objects are merged, null removes a field. Like mongoapi.RestfulAPIMergePatch, a
+// missing record is not an error and nothing is written. (MongoDB's version writes
+// the result with $set, so a null there does not remove the field.)
+func (c *Connector) MergePatchDataToDB(coll string, filter bson.M, patch map[string]interface{}) error {
+	ctx := opCtx()
+	t, err := c.resolve(ctx, coll, filter)
+	if err != nil {
+		return err
+	}
+	name, err := t.res.Key(t.params)
+	if err != nil {
+		return err
+	}
+	patchJSON, err := json.Marshal(patch)
+	if err != nil {
+		return fmt.Errorf("tasdkdb merge patch %s: %w", name, err)
+	}
+	_, _, err = t.b.store.Update(ctx, t.key(name), t.res.Type, func(current []byte) ([]byte, error) {
+		if current == nil {
+			return nil, nil
+		}
+		return jsonpatch.MergePatch(current, patchJSON)
+	})
+	return err
+}
+
+// JSONPatchExtendDataToDB applies a JSON Patch (RFC 6902) to the field dataName of one
+// record (e.g. operatorSpecificDataContainerMap); the patch paths are relative to
+// that field. A missing field counts as an empty object. The record must exist.
+// (mongoapi.RestfulAPIJSONPatchExtend writes the patched field's contents to the top
+// level of the record with $set; here the result goes back into dataName, where the
+// GET handler reads it.)
+func (c *Connector) JSONPatchExtendDataToDB(coll string, filter bson.M, patchJSON []byte, dataName string) error {
+	ctx := opCtx()
+	t, err := c.resolve(ctx, coll, filter)
+	if err != nil {
+		return err
+	}
+	name, err := t.res.Key(t.params)
+	if err != nil {
+		return err
+	}
+	patch, err := jsonpatch.DecodePatch(patchJSON)
+	if err != nil {
+		return fmt.Errorf("tasdkdb patch %s: %w", name, err)
+	}
+	_, _, err = t.b.store.Update(ctx, t.key(name), t.res.Type, func(current []byte) ([]byte, error) {
+		if current == nil {
+			return nil, fmt.Errorf("patch %s: %w", name, tastore.ErrNotFound)
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal(current, &doc); err != nil {
+			return nil, fmt.Errorf("existing %s is not a JSON object: %w", name, err)
+		}
+		field := doc[dataName]
+		if len(field) == 0 || string(field) == "null" {
+			field = json.RawMessage(`{}`)
+		}
+		patched, err := patch.Apply(field)
+		if err != nil {
+			return nil, err
+		}
+		doc[dataName] = patched
+		return json.Marshal(doc)
+	})
+	return err
 }
 
 // GetManyFromDB lists the records of a collection that match the filter, comparing

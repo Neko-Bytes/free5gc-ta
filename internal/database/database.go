@@ -33,6 +33,13 @@ type DbConnector interface {
 	// GetManyFromDBWithArg is GetManyFromDB with a collation strength
 	// (mongoapi.COLLATION_STRENGTH_*), as upstream passes to mongoapi.RestfulAPIGetMany.
 	GetManyFromDBWithArg(collName string, filter bson.M, strength int) ([]map[string]interface{}, error)
+	// MergePatchDataToDB applies a JSON merge patch (RFC 7396), like mongoapi.RestfulAPIMergePatch.
+	MergePatchDataToDB(collName string, filter bson.M, patch map[string]interface{}) error
+	// JSONPatchExtendDataToDB applies a JSON Patch (RFC 6902) to the field dataName of one
+	// record, like mongoapi.RestfulAPIJSONPatchExtend.
+	JSONPatchExtendDataToDB(collName string, filter bson.M, patchJSON []byte, dataName string) error
+	// DeleteOneFromDB is DeleteDataFromDB with an error result, like mongoapi.RestfulAPIDeleteOne.
+	DeleteOneFromDB(collName string, filter bson.M) error
 	DeleteOwnerFromDB(ueId string) error
 }
 
