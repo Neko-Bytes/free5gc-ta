@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -161,6 +162,18 @@ func (c *Connector) resolve(ctx context.Context, coll string, filter bson.M) (ta
 		ueID := ueIDFrom(filter)
 		if ueID == "" {
 			return target{}, fmt.Errorf("%w: %s needs a ueId in the filter", schema.ErrMissingParam, coll)
+		}
+		if coll == identityDataColl && isGPSI(ueID) {
+			// Identity data may be asked for by GPSI (TS 29.505 IdentityData); the
+			// phonebook is keyed by SUPI, so go through the GPSI index first.
+			supi, err := b.dir.LookupGPSI(ctx, ueID)
+			if errors.Is(err, directory.ErrNotFound) {
+				return target{}, fmt.Errorf("%w: no GPSI index entry", ErrUserNotFound)
+			}
+			if err != nil {
+				return target{}, err
+			}
+			ueID = supi
 		}
 		e, err := b.dir.Lookup(ctx, ueID)
 		if errors.Is(err, directory.ErrNotFound) {
@@ -494,6 +507,14 @@ func paramsFrom(filter bson.M) schema.Params {
 		}
 	}
 	return p
+}
+
+const identityDataColl = "subscriptionData.identityData"
+
+// isGPSI reports whether a ueId is a GPSI rather than a SUPI (TS 29.571 Gpsi:
+// "msisdn-..." or "extid-...").
+func isGPSI(ueID string) bool {
+	return strings.HasPrefix(ueID, "msisdn-") || strings.HasPrefix(ueID, "extid-")
 }
 
 // ueIDFrom finds the subscriber: filter["ueId"], or inside "$or" (identity data:

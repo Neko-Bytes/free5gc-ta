@@ -316,6 +316,32 @@ func TestIdentityDataUsesUeIdFromOrFilter(t *testing.T) {
 	}
 }
 
+// Identity data asked for by GPSI is found through the GPSI index (decisions D34).
+func TestIdentityDataByGPSI(t *testing.T) {
+	c, b := newTestConnector(t)
+	const gpsi = "msisdn-0900000001"
+	b.SetRaw(ueLoc(schema.CatSubscriptionData, "identityData"), []byte(`{"ueId":"`+ue+`","gpsi":"`+gpsi+`"}`))
+	byGPSI := func(id string) bson.M { return bson.M{"$or": []bson.M{{"gpsi": id}, {"ueId": id}}} }
+
+	_, pd := c.GetDataFromDB(identColl, byGPSI(gpsi))
+	wantProblem(t, pd, 404, "USER_NOT_FOUND") // not in the index yet
+
+	dir := c.b.Load().dir
+	if err := dir.RegisterGPSI(context.Background(), gpsi, ue); err != nil {
+		t.Fatal(err)
+	}
+	got, pd := c.GetDataFromDB(identColl, byGPSI(gpsi))
+	if pd != nil {
+		t.Fatalf("GetDataFromDB by GPSI: %+v", pd)
+	}
+	if got["ueId"] != ue || got["gpsi"] != gpsi {
+		t.Errorf("identity data = %v", got)
+	}
+	// Other collections never resolve a GPSI (MongoDB stored them by SUPI only).
+	_, pd = c.GetDataFromDB(amDataColl, bson.M{"ueId": gpsi, "servingPlmnId": "20893"})
+	wantProblem(t, pd, 404, "USER_NOT_FOUND")
+}
+
 func TestDeleteOwnerIsNotSupported(t *testing.T) {
 	c, _ := newTestConnector(t)
 	if err := c.DeleteOwnerFromDB(ue); !errors.Is(err, ErrNotSupported) {
