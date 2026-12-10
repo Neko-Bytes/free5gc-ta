@@ -3,6 +3,7 @@ module test
 go 1.26.2
 
 require (
+	github.com/Neko-Bytes/free5gc-ta/tasdk v0.0.0
 	github.com/antihax/optional v1.0.0
 	github.com/calee0219/fatal v0.0.1
 	github.com/davecgh/go-spew v1.1.1
@@ -17,7 +18,10 @@ require (
 	github.com/free5gc/ngap v1.1.3
 	github.com/free5gc/nrf v0.0.0
 	github.com/free5gc/nssf v0.0.0
-	github.com/free5gc/openapi v1.2.5-0.20260527003827-02dc71b4d94f
+	// [TA FORK] upstream (07a18e0) pins v1.2.5-0.20260527003827-02dc71b4d94f, which the v1.4.x
+	// NF submodules do not build with (AnN2ApId int32 -> *int32, amf internal/gmm/handler.go:1221).
+	// v1.2.4 is the version all v1.4.x NFs use. Go back to upstream's line when the NFs move up.
+	github.com/free5gc/openapi v1.2.4
 	github.com/free5gc/pcf v0.0.0
 	github.com/free5gc/sctp v1.1.2
 	github.com/free5gc/smf v1.4.3
@@ -35,8 +39,8 @@ require (
 	github.com/urfave/cli/v2 v2.27.7
 	github.com/vishvananda/netlink v1.1.0
 	go.mongodb.org/mongo-driver v1.17.7
-	golang.org/x/net v0.48.0
-	golang.org/x/sys v0.39.0
+	golang.org/x/net v0.53.0
+	golang.org/x/sys v0.43.0
 	gopkg.in/yaml.v2 v2.4.0
 )
 
@@ -133,21 +137,21 @@ require (
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace v0.49.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.49.0 // indirect
-	go.opentelemetry.io/otel v1.41.0 // indirect
-	go.opentelemetry.io/otel/metric v1.41.0 // indirect
-	go.opentelemetry.io/otel/trace v1.41.0 // indirect
+	go.opentelemetry.io/otel v1.43.0 // indirect
+	go.opentelemetry.io/otel/metric v1.43.0 // indirect
+	go.opentelemetry.io/otel/trace v1.43.0 // indirect
 	go.uber.org/mock v0.4.0 // indirect
 	golang.org/x/arch v0.8.0 // indirect
-	golang.org/x/crypto v0.46.0 // indirect
+	golang.org/x/crypto v0.50.0 // indirect
 	golang.org/x/exp v0.0.0-20231127185646-65229373498e // indirect
-	golang.org/x/oauth2 v0.34.0 // indirect
-	golang.org/x/sync v0.19.0 // indirect
-	golang.org/x/text v0.32.0 // indirect
+	golang.org/x/oauth2 v0.36.0 // indirect
+	golang.org/x/sync v0.20.0 // indirect
+	golang.org/x/text v0.36.0 // indirect
 	google.golang.org/api v0.126.0 // indirect
 	google.golang.org/appengine v1.6.8 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20251202230838-ff82c1b0f217 // indirect
-	google.golang.org/grpc v1.79.3 // indirect
-	google.golang.org/protobuf v1.36.10 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20260414002931-afd174a4e478 // indirect
+	google.golang.org/grpc v1.82.0 // indirect
+	google.golang.org/protobuf v1.36.11 // indirect
 	gopkg.in/alexcesaro/quotedprintable.v3 v3.0.0-20150716171945-2caba252f4dc // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
@@ -169,3 +173,7 @@ replace (
 	github.com/free5gc/upf => ../NFs/upf
 	github.com/free5gc/webconsole => ../webconsole
 )
+
+// tasdk is the shared trust-anchor module (free5gc/tasdk). UDR and the webconsole use it;
+// their own replace lines do not count here, because Go only reads the main module's.
+replace github.com/Neko-Bytes/free5gc-ta/tasdk => ../tasdk

@@ -464,7 +464,11 @@ func DelQosFlowFromMongoDB(ueId string, servingPlmnId string) error {
 	return nil
 }
 
+// InsertUeToMongoDB seeds the UE in the trust anchor (read by the UDR) and in MongoDB
+// (PCF and CHF still read flow rules, QoS flows and charging data from it directly).
+// The name stays as upstream has it, so the test files need no change.
 func InsertUeToMongoDB(t *testing.T, ue *RanUeContext, servingPlmnId string) {
+	InsertUeToTA(t, ue, servingPlmnId)
 	InsertAuthSubscriptionToMongoDB(ue.Supi, ue.AuthenticationSubs)
 	InsertWebAuthSubscriptionToMongoDB(ue.Supi, ue.AuthenticationSubs)
 	getData := GetAuthSubscriptionFromMongoDB(ue.Supi)
@@ -519,7 +523,9 @@ func InsertUeToMongoDB(t *testing.T, ue *RanUeContext, servingPlmnId string) {
 	}
 }
 
+// DelUeFromMongoDB deletes the UE from the trust anchor and from MongoDB.
 func DelUeFromMongoDB(t *testing.T, ue *RanUeContext, servingPlmnId string) {
+	DelUeFromTA(t, ue)
 	err := DelAuthSubscriptionToMongoDB(ue.Supi)
 	assert.Nil(t, err)
 	err = DelAccessAndMobilitySubscriptionDataFromMongoDB(ue.Supi, servingPlmnId)

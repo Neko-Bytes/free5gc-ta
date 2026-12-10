@@ -756,7 +756,13 @@ func udrConfig() error {
 					Key: "cert/udr.key",
 				},
 			},
-			DbConnectorType: "mongodb",
+			DbConnectorType: udr_factory.DbTypeTrustAnchor,
+			TrustAnchor: &udr_factory.TrustAnchorConfig{
+				Addr:    TaAddr,
+				OwnerID: TaOwnerID,
+				// Off: the tests delete and re-create the same SUPI as a new TA owner.
+				PhonebookCacheTTL: -1,
+			},
 			Mongodb: &udr_factory.Mongodb{
 				Name: "free5gc",
 				Url:  "mongodb://localhost:27017",

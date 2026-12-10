@@ -207,3 +207,38 @@ webconsole with an unchanged copy of `config/webuicfg.yaml`. Login `admin`/`free
 - Smoke test with the unchanged `config/udrcfg.yaml` + Docker TA: `[tasdk] connected` → NRF →
   `Server started`; `imsi-208930000000001` → 200, unknown SUPI → 404 `USER_NOT_FOUND`.
 - From now on: Claude only commits; the user pushes.
+
+## 2026-12-10 — Phase 7, step 3: integration tests seed the TA (written, blocked)
+
+- `test/go.mod`: `require tasdk v0.0.0` + `replace => ../tasdk`. The replace lines of UDR and the
+  webconsole do not count, because Go reads only the main module's `replace`. MVS raised gRPC to
+  v1.82.0, protobuf to v1.36.11 and some `golang.org/x/*` and otel versions (what tasdk/UDR already use).
+- `test/nfs_setup.go`: the test UDR uses `dbConnectorType: trust-anchor`, `127.0.0.1:9000`, owner 1,
+  phonebook cache off (the tests delete and re-create the same SUPI as a new owner).
+- New `test/trustanchor.go`: `InsertUeToTA` / `DelUeFromTA` with `provision.Put` / `Delete`.
+  It writes the exact test structs (auth, amData, smfSel, smData per slice, am/sm policy). It does
+  not use the webconsole's `taData`: that rebuilds the auth data from the web form and loses
+  `EAP_AKA_PRIME` (`TestEAPAKAPrimeAuthentication`).
+- `InsertUeToMongoDB` / `DelUeFromMongoDB` call them first. Names and the 40+ call sites stay as upstream.
+  MongoDB writes stay: PCF reads QoS flows, flow rules and charging data from MongoDB directly
+  (`NFs/pcf/internal/sbi/processor/smpolicy.go:177,192,207`), and so does CHF (`pkg/abmf/abmf.go:134`).
+- Test: `TestUeTaData` (in-memory TA): all records found, 3 smData items, EAP-AKA' kept, delete +
+  re-seed gives a new owner. Run: `go test -run TestUeTaData . -args noinit` (without `noinit`,
+  `init()` in `ngsetup_test.go:34` starts all NFs).
+- **Blocker found (not caused by this change):** the `test` module does not compile at `HEAD`.
+  `test/go.mod` pins `openapi v1.2.5-0.20260527003827-02dc71b4d94f` (upstream commit `07a18e0`),
+  where `RegistrationContextContainer.AnN2ApId` is `*int32`. AMF v1.4.4 uses `openapi v1.2.4`
+  (`int32`) → `NFs/amf/internal/gmm/handler.go:1221` fails. With `openapi v1.2.4` in a scratch
+  go.mod (`-modfile`), `go build`, `go vet` and `TestUeTaData` pass. Vet shows only 3 old warnings
+  (`ngsetup_test.go:139`, `nrdc_test.go:900,911`; `test.sh` uses `-vet=off`).
+- Not done: `go mod tidy` (needs network for test-only deps of deps); run against the real TA.
+
+## 2026-12-10 — Phase 7, step 3: `openapi` fixed in the test module
+
+- User decision: no NF code changes just to make the tests pass. None are needed:
+  only `test/go.mod` changes. `openapi v1.2.4` (the version all v1.4.x NFs use) replaces upstream's
+  pseudo-version, marked `[TA FORK]` in a comment.
+- go.sum hash of `openapi v1.2.4` checked against `NFs/amf/go.sum` (same). The old pseudo-version lines
+  stay in go.sum until `go mod tidy` can run with network.
+- In the repo now: `go build ./...` OK, `go vet ./...` only the 3 old warnings, `TestUeTaData -race` pass.
+- Step 4 (`./test.sh TestRegistration`) not run: needs the Docker TA (port 9000 not listening) and sudo.

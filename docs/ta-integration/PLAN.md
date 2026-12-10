@@ -106,8 +106,13 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 - [x] Delete old `ta/`, `ta-pb/`, `tadb/` in UDR and webconsole (webconsole: phase 6; UDR: phase 7)
 - [x] `dbConnectorType: trust-anchor` now selects the tasdk connector; `trust-anchor-sdk` stays as an
       alias (decisions D21). Smoke test with the unchanged `config/udrcfg.yaml` against the real TA
-- [ ] Integration tests seed subscribers through `provision`
-- [ ] `./test.sh TestRegistration` passes with UDR on TA
+- [x] Integration tests seed subscribers through `provision` (`test/trustanchor.go`, called from
+      `InsertUeToMongoDB` / `DelUeFromMongoDB`; unit test `TestUeTaData`); UDR in the tests uses
+      `trust-anchor`. `test/go.mod`: `openapi v1.2.4` instead of upstream's pseudo-version, marked
+      `[TA FORK]` (the test module did not compile with the v1.4.x NFs). See LOG.md 2026-12-10.
+- [ ] Tests that do not call `InsertUeToMongoDB` (`non3gpp_test.go`, `tngf_test.go`): not checked
+- [ ] `./test.sh TestRegistration` passes with UDR on TA (needs the Docker TA and MongoDB:
+      PCF and CHF read flow rules, QoS flows and charging data from MongoDB directly)
 
 ### Phase 8: TANDEM target (after talking to TANDEM about `sdr/free5gc-ta`)
 - [ ] `taconn.MTLSAuth` (Ed25519 key, DID in certificate, owner from `add_owner`)
