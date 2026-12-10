@@ -15,6 +15,7 @@ import (
 	"github.com/free5gc/pcf/internal/sbi"
 	"github.com/free5gc/pcf/internal/sbi/consumer"
 	"github.com/free5gc/pcf/internal/sbi/processor"
+	"github.com/free5gc/pcf/internal/tadata"
 	"github.com/free5gc/pcf/pkg/app"
 	"github.com/free5gc/pcf/pkg/factory"
 	"github.com/free5gc/util/metrics"
@@ -171,6 +172,9 @@ func (a *PcfApp) SetReportCaller(reportCaller bool) {
 
 func (a *PcfApp) Start() {
 	logger.InitLog.Infoln("Server started")
+	if !a.connectTrustAnchor() {
+		return
+	}
 	a.wg.Add(1)
 	go a.listenShutdownEvent()
 	if err := a.sbiServer.Run(context.Background(), &a.wg); err != nil {
@@ -184,6 +188,29 @@ func (a *PcfApp) Start() {
 	}
 
 	a.WaitRoutineStopped()
+}
+
+// connectTrustAnchor connects to the trust anchor BEFORE PCF registers at NRF (inside
+// sbiServer.Run): otherwise SMF could get policies without the subscriber's flow rules.
+// It keeps retrying until it works or PCF is stopped. It returns false if PCF must not
+// start (decisions D36).
+func (a *PcfApp) connectTrustAnchor() bool {
+	tc := a.cfg.Configuration.TrustAnchor // not nil: checked by Configuration.validate
+	logger.InitLog.Infof("[tasdk] connecting to trust anchor at %s", tc.Addr)
+	err := tadata.Connect(a.ctx, tadata.Config{
+		Addr:              tc.Addr,
+		OwnerID:           tc.OwnerID,
+		CallTimeout:       tc.CallTimeout,
+		PhonebookCacheTTL: tc.PhonebookCacheTTL,
+	}, func(attempt int, err error) {
+		logger.InitLog.Warnf("[tasdk] trust anchor not reachable yet (attempt %d): %v", attempt, err)
+	})
+	if err != nil {
+		logger.InitLog.Errorf("[tasdk] PCF does not start: %v", err)
+		return false
+	}
+	logger.InitLog.Infof("[tasdk] connected to trust anchor %s", tadata.TaID())
+	return true
 }
 
 func (a *PcfApp) listenShutdownEvent() {
@@ -217,6 +244,10 @@ func (a *PcfApp) Terminate() {
 func (a *PcfApp) terminateProcedure() {
 	logger.MainLog.Infof("Terminating PCF...")
 	a.CallServerStop()
+	// After the server: running requests may still read from the TA.
+	if err := tadata.Close(); err != nil {
+		logger.MainLog.Warnf("[tasdk] close: %v", err)
+	}
 	// deregister with NRF
 	problemDetails, err := a.Consumer().SendDeregisterNFInstance()
 	if problemDetails != nil {

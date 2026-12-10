@@ -15,6 +15,7 @@ import (
 	"github.com/free5gc/openapi/udr/DataRepository"
 	pcf_context "github.com/free5gc/pcf/internal/context"
 	"github.com/free5gc/pcf/internal/logger"
+	"github.com/free5gc/pcf/internal/tadata"
 	"github.com/free5gc/pcf/internal/util"
 	"github.com/free5gc/util/flowdesc"
 	"github.com/free5gc/util/metrics/sbi"
@@ -173,8 +174,13 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 		decision.Offline = request.Offline
 	}
 
-	filter := bson.M{"ueId": ue.Supi, "snssai": util.SnssaiModelsToHex(*request.SliceInfo), "dnn": request.Dnn}
-	qosFlowInterface, err := mongoapi.RestfulAPIGetMany(qosFlowDataColl, filter, queryStrength)
+	// [MONGO REMOVED] The subscriber's QoS flows, flow rules and charging data come from
+	// the trust anchor (decisions D36). Was:
+	// filter := bson.M{"ueId": ue.Supi, "snssai": util.SnssaiModelsToHex(*request.SliceInfo), "dnn": request.Dnn}
+	// qosFlowInterface, err := mongoapi.RestfulAPIGetMany(qosFlowDataColl, filter, queryStrength)
+	taCtx := c.Request.Context()
+	snssaiHex := util.SnssaiModelsToHex(*request.SliceInfo)
+	qosFlowInterface, err := tadata.QosFlows(taCtx, ue.Supi, snssaiHex, request.Dnn)
 	if err != nil {
 		logger.SmPolicyLog.Errorf("createSMPolicyProcedure error: %+v", err)
 	}
@@ -189,7 +195,8 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 	}
 
 	// get flow rules from databases
-	flowRulesInterface, err := mongoapi.RestfulAPIGetMany(flowRuleDataColl, filter, queryStrength)
+	// [MONGO REMOVED] flowRulesInterface, err := mongoapi.RestfulAPIGetMany(flowRuleDataColl, filter, queryStrength)
+	flowRulesInterface, err := tadata.FlowRules(taCtx, ue.Supi, snssaiHex, request.Dnn)
 	if err != nil {
 		logger.SmPolicyLog.Errorf("createSMPolicyProcedure error: %+v", err)
 	}
@@ -197,14 +204,12 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 	pcc := util.CreateDefaultPccRules(smPolicyData.PccRuleIdGenerator)
 	smPolicyData.PccRuleIdGenerator++
 
-	filterCharging := bson.M{
-		"ueId":   ue.Supi,
-		"snssai": util.SnssaiModelsToHex(*request.SliceInfo),
-		"dnn":    "",
-		"filter": "",
-	}
-
-	chargingInterface, err := mongoapi.RestfulAPIGetOne(chargingDataColl, filterCharging, queryStrength)
+	// [MONGO REMOVED] provisioned slice-level charging data; the per-session copy written
+	// below stays in MongoDB (CHF reads it). Was:
+	// filterCharging := bson.M{"ueId": ue.Supi, "snssai": util.SnssaiModelsToHex(*request.SliceInfo),
+	// 	"dnn": "", "filter": ""}
+	// chargingInterface, err := mongoapi.RestfulAPIGetOne(chargingDataColl, filterCharging, queryStrength)
+	chargingInterface, err := tadata.ChargingData(taCtx, ue.Supi, snssaiHex, "", "")
 
 	if err != nil {
 		logger.SmPolicyLog.Errorf("Fail to get charging data to mongoDB err: %+v", err)
@@ -297,14 +302,12 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 				},
 			}, "")
 
-			filterCharging := bson.M{
-				"ueId":   ue.Supi,
-				"snssai": util.SnssaiModelsToHex(*request.SliceInfo),
-				"dnn":    request.Dnn,
-				"filter": val,
-			}
+			// [MONGO REMOVED] flow-level charging data from the TA (decisions D36). Was:
+			// filterCharging := bson.M{"ueId": ue.Supi, "snssai": util.SnssaiModelsToHex(*request.SliceInfo),
+			// 	"dnn": request.Dnn, "filter": val}
+			// chargingInterface, err = mongoapi.RestfulAPIGetOne(chargingDataColl, filterCharging, 2)
 			var chargingInterface map[string]interface{}
-			chargingInterface, err = mongoapi.RestfulAPIGetOne(chargingDataColl, filterCharging, 2)
+			chargingInterface, err = tadata.ChargingData(taCtx, ue.Supi, snssaiHex, request.Dnn, val)
 			if err != nil {
 				logger.SmPolicyLog.Errorf("Fail to get charging data to mongoDB err: %+v", err)
 			} else {
@@ -400,13 +403,11 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 			var chgData *models.ChargingData
 			var chargingInterface map[string]interface{}
 
-			filterCharging := bson.M{
-				"ueId":   ue.Supi,
-				"snssai": util.SnssaiModelsToHex(*request.SliceInfo),
-				"dnn":    "",
-				"filter": "",
-			}
-			chargingInterface, err = mongoapi.RestfulAPIGetOne(chargingDataColl, filterCharging, queryStrength)
+			// [MONGO REMOVED] slice-level charging data from the TA (decisions D36). Was:
+			// filterCharging := bson.M{"ueId": ue.Supi, "snssai": util.SnssaiModelsToHex(*request.SliceInfo),
+			// 	"dnn": "", "filter": ""}
+			// chargingInterface, err = mongoapi.RestfulAPIGetOne(chargingDataColl, filterCharging, queryStrength)
+			chargingInterface, err = tadata.ChargingData(taCtx, ue.Supi, snssaiHex, "", "")
 			if err != nil {
 				logger.SmPolicyLog.Errorf("Fail to get charging data to mongoDB err: %+v", err)
 				chgData = nil

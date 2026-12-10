@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/asaskevich/govalidator"
 	"github.com/google/uuid"
@@ -78,8 +79,49 @@ type Configuration struct {
 	NrfCertPem      string    `yaml:"nrfCertPem,omitempty" valid:"optional"`
 	Bsf             *Bsf      `yaml:"bsf,omitempty" valid:"optional"`
 	ServiceList     []Service `yaml:"serviceList,omitempty" valid:"required"`
-	Mongodb         *Mongodb  `yaml:"mongodb" valid:"required"`
-	Locality        string    `yaml:"locality,omitempty" valid:"-"`
+	// Mongodb keeps PCF's per-session charging rows (read by CHF), decisions D36.
+	Mongodb  *Mongodb `yaml:"mongodb" valid:"required"`
+	Locality string   `yaml:"locality,omitempty" valid:"-"`
+	// TrustAnchor: where PCF reads the subscribers' flow rules, QoS flows and charging
+	// data (docs/ta-integration/pcf.md). Required: checked in validate.
+	TrustAnchor *TrustAnchorConfig `yaml:"trustAnchor" valid:"optional"`
+}
+
+// TrustAnchorConfig is the connection to the trust anchor (same fields as UDR's).
+type TrustAnchorConfig struct {
+	// Addr is the TA's gRPC address, e.g. "127.0.0.1:9000" or "trust-anchor:9000".
+	Addr string `yaml:"addr"`
+	// OwnerID is the owner PCF acts as on the TA's legacy listener (TA config
+	// admin-owner-id). 0 means 1.
+	OwnerID uint64 `yaml:"ownerId,omitempty"`
+	// CallTimeout limits each TA call, e.g. "2s". 0 means the tasdk default.
+	CallTimeout time.Duration `yaml:"callTimeout,omitempty"`
+	// PhonebookCacheTTL: how long a SUPI -> owner mapping is cached, e.g. "30s".
+	// 0 means the tasdk default; a negative value turns the cache off.
+	PhonebookCacheTTL time.Duration `yaml:"phonebookCacheTtl,omitempty"`
+}
+
+// minDuration: a smaller positive value is almost surely a number written without a
+// unit (YAML "2" is 2ns, not 2s).
+const minDuration = time.Millisecond
+
+func (t *TrustAnchorConfig) validate() error {
+	if t == nil || t.Addr == "" {
+		return fmt.Errorf("trustAnchor.addr is required: PCF reads flow rules, QoS flows and " +
+			"charging data from the trust anchor (docs/ta-integration/pcf.md)")
+	}
+	if t.CallTimeout < 0 {
+		return fmt.Errorf("trustAnchor.callTimeout must not be negative")
+	}
+	for _, f := range []struct {
+		name string
+		d    time.Duration
+	}{{"callTimeout", t.CallTimeout}, {"phonebookCacheTtl", t.PhonebookCacheTTL}} {
+		if f.d > 0 && f.d < minDuration {
+			return fmt.Errorf("trustAnchor.%s is %v: write it with a unit, e.g. \"2s\"", f.name, f.d)
+		}
+	}
+	return nil
 }
 
 type Logger struct {
@@ -138,6 +180,10 @@ func (c *Configuration) validate() (bool, error) {
 		if _, err := c.Mongodb.validate(); err != nil {
 			return false, err
 		}
+	}
+
+	if err := c.TrustAnchor.validate(); err != nil {
+		return false, err
 	}
 
 	if _, err := govalidator.ValidateStruct(c); err != nil {
