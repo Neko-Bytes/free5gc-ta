@@ -188,7 +188,7 @@ then all relative paths resolve from the base folder, and our config mount silen
       banner shows our commit. Done as: upstream image v4.2.3 as base, our binary on top; webui also gets
       our frontend (yarn build), because the fork changed it (webconsole `c5abd69`). Build context = the
       NF folder plus a named context `tasdk` (not the whole free5gc tree).
-- [x] 8c. `docker/compose.yaml` (merge checked with `docker compose config`, LOG.md 2026-12-10): include the base; override `free5gc-udr` and the webui (image + config);
+- [x] 8c. `docker/compose.yaml` (merge checked with `docker compose config`, LOG.md 2026-12-10): include the base; override `free5gc-udr`, `free5gc-pcf` (phase 10) and the webui (image + config);
       `config/udrcfg.yaml` = the free5gc-compose file with `dbConnectorType: trust-anchor` and the
       `trustAnchor` section. Check with `docker compose config`: our images, our config mounts, the
       other NFs unchanged. MongoDB stays (since phase 10 only for PCF/CHF per-session charging rows and the webui's users).
@@ -197,8 +197,8 @@ then all relative paths resolve from the base folder, and our config mount silen
       `trustAnchor.addr: trust-anchor:9000`. The legacy listener has no authentication: do not publish it
       beyond `127.0.0.1` on the host (its default `TA_LEGACY_BIND`). Check: UDR logs `[tasdk] connected`
       before its NRF registration.
-- [ ] 8e. End to end: provision the UE's subscriber through our webui (→ `provision` → TA, plus MongoDB
-      for PCF/CHF); UERANSIM UE registers, PDU session, `ping -I uesimtun0`. Evidence: UDR log with every
+- [ ] 8e. End to end: provision the UE's subscriber through our webui (→ `provision` → TA only; PCF reads
+      its lists from the TA, phase 10); UERANSIM UE registers, PDU session, `ping -I uesimtun0`. Evidence: UDR log with every
       Nudr call answered from the TA; LOG.md entry. Then delete the subscriber in the webui, wait 30 s
       (UDR phonebook cache, D24) and check that a new registration is rejected.
 - [ ] 8f. Docs (first version written; finish after 8e): `docs/ta-integration/container-lab.md` (start, stop, reset the TA data, known limits);
