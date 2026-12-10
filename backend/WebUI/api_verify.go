@@ -7,11 +7,9 @@ import (
 	"net/netip"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi/models"
 	smf_factory "github.com/free5gc/smf/pkg/factory"
-	"github.com/free5gc/util/mongoapi"
 	"github.com/free5gc/webconsole/backend/logger"
 	"github.com/free5gc/webconsole/backend/webui_context"
 )
@@ -234,26 +232,26 @@ func checkIpCollisionFromDb(
 		snssai.Sd = checkData.Sd
 	}
 
-	smDataColl := "subscriptionData.provisionedData.smData"
-	filter := bson.M{
-		"singleNssai": snssai,
-		"ueId":        bson.D{{Key: "$ne", Value: checkData.Supi}}, // not this UE
-	}
-	smDataDataInterface, mongo_err := mongoapi.RestfulAPIGetMany(smDataColl, filter)
-	if mongo_err != nil {
-		logger.ProcLog.Warningln(smDataColl, "mongo error: ", mongo_err)
+	// The other subscribers' slices come from the TA (decisions D37).
+	// [MONGO REMOVED] Was:
+	// smDataColl := "subscriptionData.provisionedData.smData"
+	// filter := bson.M{"singleNssai": snssai, "ueId": bson.D{{Key: "$ne", Value: checkData.Supi}}}
+	// smDataDataInterface, mongo_err := mongoapi.RestfulAPIGetMany(smDataColl, filter)
+	all, ta_err := TaSmDataOfOthers(c.Request.Context(), checkData.Supi)
+	if ta_err != nil {
+		logger.ProcLog.Warnf("[TA] static IP check: %v", ta_err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"ipaddr": checkData.Ipaddr,
 			"valid":  false,
-			"cause":  mongo_err.Error(),
+			"cause":  "trust anchor error",
 		})
-		return mongo_err
+		return ta_err
 	}
 	var smDatas []models.SessionManagementSubscriptionData
-	if err := json.Unmarshal(sliceToByte(smDataDataInterface), &smDatas); err != nil {
-		logger.ProcLog.Errorf("Unmarshal smDatas err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return err
+	for _, sm := range all {
+		if sm.SingleNssai != nil && *sm.SingleNssai == snssai { // the MongoDB filter on singleNssai
+			smDatas = append(smDatas, sm)
+		}
 	}
 	for _, smData := range smDatas {
 		if dnnConfig, ok := smData.DnnConfigurations[checkData.Dnn]; ok {

@@ -80,7 +80,7 @@ func TestTaSaveAndGetRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	in := sampleSubs()
 
-	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, in, true); err != nil {
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, in, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := in.SmPolicyData.SmPolicySnssaiData["01010203"].SmPolicyDnnData["internet.x"]; !ok {
@@ -126,11 +126,11 @@ func TestTaPutRemovesDroppedSlice(t *testing.T) {
 	useTestTA(t)
 	ctx := context.Background()
 	in := sampleSubs()
-	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, in, true); err != nil {
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, in, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	in.SessionManagementSubscriptionData = in.SessionManagementSubscriptionData[:1]
-	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, in, false); err != nil {
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, in, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	out, err := TaGetSubscriber(ctx, testSupi, testPlmn)
@@ -145,7 +145,7 @@ func TestTaPutRemovesDroppedSlice(t *testing.T) {
 func TestTaListAndDelete(t *testing.T) {
 	useTestTA(t)
 	ctx := context.Background()
-	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true); err != nil {
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true, ""); err != nil {
 		t.Fatal(err)
 	}
 	list, err := TaListAllSubscribersIE(ctx)
@@ -177,17 +177,17 @@ func TestTaErrorStatus(t *testing.T) {
 
 	// Not connected: 503.
 	SetTrustAnchor(nil)
-	err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true)
+	err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true, "")
 	if got := status(err); got != http.StatusServiceUnavailable {
 		t.Errorf("not connected: status %d, want 503 (err %v)", got, err)
 	}
 
 	mem, _ := useTestTA(t)
 	// Created twice: 409.
-	if err = TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true); err != nil {
+	if err = TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true, ""); err != nil {
 		t.Fatal(err)
 	}
-	err = TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true)
+	err = TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true, "")
 	if got := status(err); got != http.StatusConflict {
 		t.Errorf("duplicate: status %d, want 409 (err %v)", got, err)
 	}
@@ -195,20 +195,20 @@ func TestTaErrorStatus(t *testing.T) {
 	// Bad input: 400, and no panic without permanentKey.
 	bad := sampleSubs()
 	bad.WebAuthenticationSubscription.PermanentKey = nil
-	err = TaSaveSubscriber(ctx, "imsi-2", testPlmn, bad, true)
+	err = TaSaveSubscriber(ctx, "imsi-2", testPlmn, bad, true, "")
 	if got := status(err); got != http.StatusBadRequest {
 		t.Errorf("no permanentKey: status %d, want 400 (err %v)", got, err)
 	}
 	noSlice := sampleSubs()
 	noSlice.SessionManagementSubscriptionData[0].SingleNssai = nil
-	err = TaSaveSubscriber(ctx, "imsi-3", testPlmn, noSlice, true)
+	err = TaSaveSubscriber(ctx, "imsi-3", testPlmn, noSlice, true, "")
 	if got := status(err); got != http.StatusBadRequest {
 		t.Errorf("no singleNssai: status %d, want 400 (err %v)", got, err)
 	}
 
 	// TA failure: 500.
 	mem.SetErr(taconn.ErrUnavailable)
-	err = TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), false)
+	err = TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), false, "")
 	if got := status(err); got != http.StatusInternalServerError {
 		t.Errorf("TA down: status %d, want 500 (err %v)", got, err)
 	}
@@ -229,7 +229,7 @@ func ownerOf(ctx context.Context, supi string) (uint64, error) {
 func TestTaPatchKeepsFlowRules(t *testing.T) {
 	useTestTA(t)
 	ctx := context.Background()
-	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true); err != nil {
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true, ""); err != nil {
 		t.Fatal(err)
 	}
 	patch := sampleSubs()
@@ -251,38 +251,45 @@ func TestTaPatchKeepsFlowRules(t *testing.T) {
 }
 
 func TestTaRowsForTenant(t *testing.T) {
-	ta := []SubsListIE{
-		{UeId: "imsi-1", PlmnID: testPlmn}, {UeId: "imsi-2", PlmnID: testPlmn}, {UeId: "imsi-3", PlmnID: testPlmn},
-	}
-	mongo := []map[string]interface{}{
-		{"ueId": "imsi-1", "servingPlmnId": testPlmn, "tenantId": "A"},
-		{"ueId": "imsi-2", "servingPlmnId": testPlmn, "tenantId": "B"},
-		// imsi-3: in the TA only, no tenant known
-	}
+	row := func(ue, tenant string) taRow { return taRow{SubsListIE{UeId: ue, PlmnID: testPlmn}, tenant} }
+	rows := []taRow{row("imsi-1", "A"), row("imsi-2", "B"), row("imsi-3", "")} // imsi-3: no tenant record
 	tests := map[string]struct {
 		admin  bool
 		tenant string
 		want   []string
 	}{
-		"admin sees all":                 {true, "X", []string{"imsi-1", "imsi-2", "imsi-3"}},
-		"tenant A sees its own":          {false, "A", []string{"imsi-1"}},
-		"unknown tenant sees nothing":    {false, "C", nil},
-		"empty tenant does not match TA": {false, "", nil},
+		"admin sees all":                       {true, "X", []string{"imsi-1", "imsi-2", "imsi-3"}},
+		"tenant A sees its own":                {false, "A", []string{"imsi-1"}},
+		"unknown tenant sees nothing":          {false, "C", nil},
+		"empty tenant does not see untenanted": {false, "", nil},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			rows, inTA := taRowsForTenant(ta, mongo, tc.admin, tc.tenant)
 			var got []string
-			for _, r := range rows {
+			for _, r := range taRowsForTenant(rows, tc.admin, tc.tenant) {
 				got = append(got, r.UeId)
 			}
 			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
 				t.Errorf("rows = %v, want %v", got, tc.want)
 			}
-			if len(inTA) != 3 {
-				t.Errorf("inTA has %d rows, want all 3 (also the hidden ones)", len(inTA))
-			}
 		})
+	}
+}
+
+// The tenant given at creation is stored in the TA and comes back in the list rows;
+// a PUT without a tenant keeps it (decisions D35).
+func TestTaTenantStoredAndKept(t *testing.T) {
+	useTestTA(t)
+	ctx := context.Background()
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true, "tenant-A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), false, ""); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := taListRows(ctx)
+	if err != nil || len(rows) != 1 || rows[0].tenantId != "tenant-A" {
+		t.Fatalf("rows = (%+v, %v), want one row of tenant-A", rows, err)
 	}
 }
 
@@ -297,5 +304,100 @@ func TestTaErrorResponseHidesInternals(t *testing.T) {
 	}
 	if body := w.Body.String(); strings.Contains(body, testSupi) || strings.Contains(body, "owner 105") {
 		t.Errorf("answer leaks internals: %s", body)
+	}
+}
+
+// The GPSI goes into the TA's index: GPSI -> SUPI works without MongoDB, and a second
+// subscriber with the same GPSI is refused with 400 "duplicate gpsi" (decisions D34).
+func TestTaGPSIIndex(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mem, _ := useTestTA(t)
+	ctx := context.Background()
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if supi, err := gpsiToSupi(ctx, "msisdn-0900000000"); err != nil || supi != testSupi {
+		t.Fatalf("gpsiToSupi = (%q, %v), want %s", supi, err, testSupi)
+	}
+	if supi, err := gpsiToSupi(ctx, "msisdn-0911111111"); err != nil || supi != "" {
+		t.Errorf("unknown GPSI = (%q, %v), want empty and no error", supi, err)
+	}
+	if supi, ierr := gpsiToSupi(ctx, testSupi); ierr != nil || supi != testSupi {
+		t.Errorf("an IMSI must pass unchanged, got (%q, %v)", supi, ierr)
+	}
+
+	err := TaSaveSubscriber(ctx, "imsi-208930000000002", testPlmn, sampleSubs(), true, "")
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	if got := taErrorResponse(c, "imsi-208930000000002", err); got != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), "duplicate gpsi") {
+		t.Errorf("same GPSI twice: %d %s (err %v), want 400 duplicate gpsi", got, w.Body.String(), err)
+	}
+
+	// A TA failure is an error, not "unknown GPSI" (which would answer 404).
+	mem.SetErr(errors.New("TA down"))
+	if _, err = gpsiToSupi(ctx, "msisdn-0900000000"); err == nil {
+		t.Error("gpsiToSupi hid a TA failure")
+	}
+}
+
+// PATCH merges like MongoDB's RestfulAPIMergePatch: fields the body leaves out stay.
+func TestTaPatchMergesRecords(t *testing.T) {
+	useTestTA(t)
+	ctx := context.Background()
+	in := sampleSubs()
+	in.AccessAndMobilitySubscriptionData.SubscribedUeAmbr = &models.AmbrRm{Uplink: "1 Gbps", Downlink: "2 Gbps"}
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, in, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	patch := sampleSubs() // no SubscribedUeAmbr
+	patch.AccessAndMobilitySubscriptionData.Gpsis = []string{"msisdn-0922222222"}
+	if err := TaPatchSubscriber(ctx, testSupi, testPlmn, patch); err != nil {
+		t.Fatal(err)
+	}
+	out, err := TaGetSubscriber(ctx, testSupi, testPlmn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	am := out.AccessAndMobilitySubscriptionData
+	if am.SubscribedUeAmbr == nil || am.SubscribedUeAmbr.Uplink != "1 Gbps" || am.Gpsis[0] != "msisdn-0922222222" {
+		t.Errorf("amData after PATCH = %+v, want ambr kept and gpsis patched", am)
+	}
+	// PATCH never changed the identity map: the GPSI index still has the old GPSI.
+	if supi, gerr := gpsiToSupi(ctx, "msisdn-0900000000"); gerr != nil || supi != testSupi {
+		t.Errorf("PATCH changed the GPSI index (%q, %v)", supi, gerr)
+	}
+	if err = TaPatchSubscriber(ctx, "imsi-208930000000009", testPlmn, patch); !errors.Is(err, provision.ErrNotFound) {
+		t.Errorf("PATCH of an unknown subscriber: %v, want ErrNotFound", err)
+	}
+}
+
+func TestTaScansForIPCheckAndCharging(t *testing.T) {
+	useTestTA(t)
+	ctx := context.Background()
+	other := sampleSubs()
+	other.AccessAndMobilitySubscriptionData.Gpsis = []string{"msisdn-0933333333"}
+	other.ChargingDatas = []ChargingData{
+		{Snssai: "01010203", Dnn: "", Filter: "", ChargingMethod: "Online", Quota: "100", UnitCost: "1"},
+		{Snssai: "01010203", Dnn: "internet", Filter: "", ChargingMethod: "Offline", Quota: "5", UnitCost: "1"},
+	}
+	if err := TaSaveSubscriber(ctx, testSupi, testPlmn, sampleSubs(), true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := TaSaveSubscriber(ctx, "imsi-208930000000002", testPlmn, other, true, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	sms, err := TaSmDataOfOthers(ctx, testSupi)
+	if err != nil || len(sms) != 2 { // the other subscriber's two slices
+		t.Fatalf("TaSmDataOfOthers = (%d slices, %v), want 2", len(sms), err)
+	}
+
+	docs, err := TaChargingDocs(ctx, "Offline")
+	if err != nil || len(docs) != 1 {
+		t.Fatalf("TaChargingDocs(Offline) = (%v, %v), want 1 doc", docs, err)
+	}
+	if d := docs[0]; d["quota"] != "0" || d["dnn"] != "" || d["ueId"] != "imsi-208930000000002" {
+		t.Errorf("offline doc = %v, want quota 0, dnn cleared, ueId set (MongoDB shape)", d)
 	}
 }

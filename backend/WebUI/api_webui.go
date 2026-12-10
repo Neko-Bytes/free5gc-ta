@@ -1,6 +1,7 @@
 package WebUI
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
@@ -197,24 +198,24 @@ func getMsisdn(gpsis interface{}) string { // select first msisdn from gpsis
 	return msisdn
 }
 
-func gpsiToSupi(ueId string) string { // input ueId could be: IMSI, GPSI
-	// If ueId is IMSI, immediately return IMSI without modify.
-	// If ueId prefix is "msisdn-", it means that ueId now is GPSI (MSISDN), and we have to map to SUPI.
-	if strings.HasPrefix(ueId, "msisdn-") {
-		filter := bson.M{"gpsi": ueId}
-		dbResult, err := mongoapi.RestfulAPIGetOne(identityDataColl, filter)
-		if err != nil {
-			logger.ProcLog.Errorf("GetSupibyMsisdn err: %+v", err)
-		}
-		if dbResult != nil {
-			ueId = dbResult["ueId"].(string)
-		} else {
-			// db cannot find a supi mapped to msisdn, return null string for error detection
-			logger.ProcLog.Error("msisdn not found")
-			return ""
-		}
+// gpsiToSupi turns a GPSI ("msisdn-...") into its SUPI through the TA's GPSI index
+// (decisions D34). Other ueIds (IMSI) are returned as they are. An unknown GPSI gives
+// "" and no error; a TA failure gives an error (not "unknown": that would answer 404).
+func gpsiToSupi(ctx context.Context, ueId string) (string, error) {
+	if !strings.HasPrefix(ueId, "msisdn-") {
+		return ueId, nil
 	}
-	return ueId // This must match SUPI format
+	supi, err := TaSupiByGPSI(ctx, ueId)
+	if errors.Is(err, provision.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return supi, nil
+	// [MONGO REMOVED] msisdn-supi map in MongoDB:
+	// dbResult, err := mongoapi.RestfulAPIGetOne(identityDataColl, bson.M{"gpsi": ueId})
+	// if dbResult != nil { ueId = dbResult["ueId"].(string) } else { return "" }
 }
 
 func sendResponseToClient(c *gin.Context, response *http.Response) {
@@ -841,55 +842,48 @@ func GetSubscribers(c *gin.Context) {
 
 	isAdmin := CheckAuth(c)
 
-	// 1. The subscribers in the trust anchor (decisions D19: the TA first).
-	taSubsList, taErr := TaListAllSubscribersIE(c.Request.Context())
+	// The subscribers in the trust anchor, filtered by the tenant stored with each of
+	// them (decisions D35).
+	rows, taErr := taListRows(c.Request.Context())
 	if taErr != nil {
-		logger.ProcLog.Errorf("[GetSubscribers] trust anchor: %v (MongoDB rows only)", taErr)
-	}
-
-	// 2. MongoDB: the tenants of all rows, and the rows that are not in the TA (older
-	// subscribers). Without it the TA rows cannot be filtered by tenant: fail closed.
-	amDataList, err := mongoapi.RestfulAPIGetMany(amDataColl, bson.M{})
-	if err != nil {
-		logger.ProcLog.Errorf("GetSubscribers err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
+		taErrorResponse(c, "", taErr)
 		return
 	}
-	subsList, inTA := taRowsForTenant(taSubsList, amDataList, isAdmin, userTenantId)
+	subsList := taRowsForTenant(rows, isAdmin, userTenantId)
 
-	for _, amData := range amDataList {
-		ueId := amData["ueId"]
-		servingPlmnId := amData["servingPlmnId"]
-		if ue, _ := ueId.(string); inTA[subsKey(ue, fmt.Sprint(servingPlmnId))] {
-			continue // listed from the TA above
-		}
-		gpsi := getMsisdn(amData["gpsis"])
-		tenantId := amData["tenantId"]
-
-		filterUeIdOnly := bson.M{"ueId": ueId}
-		authSubsDataInterface, err_get := mongoapi.RestfulAPIGetOne(authWebSubsDataColl, filterUeIdOnly)
-		if err_get != nil {
-			logger.ProcLog.Errorf("GetSubscribers err: %+v", err_get)
-			c.JSON(http.StatusInternalServerError, gin.H{})
-			return
-		}
-
-		var authSubsData AuthSub
-		if err = json.Unmarshal(mapToByte(authSubsDataInterface), &authSubsData); err != nil {
-			logger.ProcLog.Errorf("GetSubscribers err: %+v", err)
-			c.JSON(http.StatusInternalServerError, gin.H{})
-			return
-		}
-
-		if isAdmin || userTenantId == tenantId {
-			tmp := SubsListIE{
-				PlmnID: servingPlmnId.(string),
-				UeId:   ueId.(string),
-				Gpsi:   gpsi,
-			}
-			subsList = append(subsList, tmp)
-		}
-	}
+	// [MONGO REMOVED] MongoDB rows of subscribers that are not in the TA (decisions D37;
+	// copy them once with "webconsole --migrate-mongo-to-ta"). Was:
+	// amDataList, err := mongoapi.RestfulAPIGetMany(amDataColl, bson.M{})
+	// for _, amData := range amDataList {
+	// 	ueId := amData["ueId"]
+	// 	servingPlmnId := amData["servingPlmnId"]
+	// 	gpsi := getMsisdn(amData["gpsis"])
+	// 	tenantId := amData["tenantId"]
+	//
+	// 	filterUeIdOnly := bson.M{"ueId": ueId}
+	// 	authSubsDataInterface, err_get := mongoapi.RestfulAPIGetOne(authWebSubsDataColl, filterUeIdOnly)
+	// 	if err_get != nil {
+	// 		logger.ProcLog.Errorf("GetSubscribers err: %+v", err_get)
+	// 		c.JSON(http.StatusInternalServerError, gin.H{})
+	// 		return
+	// 	}
+	//
+	// 	var authSubsData AuthSub
+	// 	if err = json.Unmarshal(mapToByte(authSubsDataInterface), &authSubsData); err != nil {
+	// 		logger.ProcLog.Errorf("GetSubscribers err: %+v", err)
+	// 		c.JSON(http.StatusInternalServerError, gin.H{})
+	// 		return
+	// 	}
+	//
+	// 	if isAdmin || userTenantId == tenantId {
+	// 		tmp := SubsListIE{
+	// 			PlmnID: servingPlmnId.(string),
+	// 			UeId:   ueId.(string),
+	// 			Gpsi:   gpsi,
+	// 		}
+	// 		subsList = append(subsList, tmp)
+	// 	}
+	// }
 
 	c.JSON(http.StatusOK, subsList)
 }
@@ -900,10 +894,11 @@ func GetSubscriberByID(c *gin.Context) {
 
 	logger.ProcLog.Infoln("Get One Subscriber Data")
 
-	var subsData SubsData
-
-	ueId := c.Param("ueId")
-	ueId = gpsiToSupi(ueId)
+	ueId, err := gpsiToSupi(c.Request.Context(), c.Param("ueId"))
+	if err != nil {
+		taErrorResponse(c, "", err)
+		return
+	}
 	servingPlmnId := c.Param("servingPlmnId")
 	// checking whether gpsi is successfully transformed to supi or not
 	if ueId == "" {
@@ -921,158 +916,14 @@ func GetSubscriberByID(c *gin.Context) {
 		return
 	}
 	if !errors.Is(taErr, provision.ErrNotFound) {
-		logger.ProcLog.Errorf("[GetSubscriberByID] trust anchor: %v (using MongoDB)", taErr)
-	}
-
-	filterUeIdOnly := bson.M{"ueId": ueId}
-	filter := bson.M{"ueId": ueId, "servingPlmnId": servingPlmnId}
-
-	// [MONGO REMOVED] Fallback to MongoDB
-	authSubsDataInterface, err := mongoapi.RestfulAPIGetOne(authWebSubsDataColl, filterUeIdOnly)
-	if err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
+		taErrorResponse(c, ueId, taErr)
 		return
 	}
-	amDataDataInterface, err := mongoapi.RestfulAPIGetOne(amDataColl, filter)
-	if err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	smDataDataInterface, err := mongoapi.RestfulAPIGetMany(smDataColl, filter)
-	if err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	smfSelDataInterface, err := mongoapi.RestfulAPIGetOne(smfSelDataColl, filter)
-	if err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	amPolicyDataInterface, err := mongoapi.RestfulAPIGetOne(amPolicyDataColl, filterUeIdOnly)
-	if err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	smPolicyDataInterface, err := mongoapi.RestfulAPIGetOne(smPolicyDataColl, filterUeIdOnly)
-	if err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	flowRuleDataInterface, err := mongoapi.RestfulAPIGetMany(flowRuleDataColl, filter)
-	if err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	qosFlowInterface, err := mongoapi.RestfulAPIGetMany(qosFlowDataColl, filter)
-	if err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	chargingDatasInterface, err := mongoapi.RestfulAPIGetMany(chargingDataColl, filter)
-	if err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-
-	var authSubsData WebAuthenticationSubscription
-	if err = json.Unmarshal(mapToByte(authSubsDataInterface), &authSubsData); err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	var amDataData models.AccessAndMobilitySubscriptionData
-	if err = json.Unmarshal(mapToByte(amDataDataInterface), &amDataData); err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	var smDataData []models.SessionManagementSubscriptionData
-	if err = json.Unmarshal(sliceToByte(smDataDataInterface), &smDataData); err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	var smfSelData models.SmfSelectionSubscriptionData
-	if err = json.Unmarshal(mapToByte(smfSelDataInterface), &smfSelData); err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	var amPolicyData models.AmPolicyData
-	if err = json.Unmarshal(mapToByte(amPolicyDataInterface), &amPolicyData); err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	var smPolicyData models.SmPolicyData
-	if err = json.Unmarshal(mapToByte(smPolicyDataInterface), &smPolicyData); err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	var flowRules []FlowRule
-	if err = json.Unmarshal(sliceToByte(flowRuleDataInterface), &flowRules); err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	var qosFlows []QosFlow
-	if err = json.Unmarshal(sliceToByte(qosFlowInterface), &qosFlows); err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	var chargingDatas []ChargingData
-	if err = json.Unmarshal(sliceToByte(chargingDatasInterface), &chargingDatas); err != nil {
-		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-
-	if flowRules == nil {
-		flowRules = make([]FlowRule, 0)
-	}
-	if qosFlows == nil {
-		qosFlows = make([]QosFlow, 0)
-	}
-	if chargingDatas == nil {
-		chargingDatas = make([]ChargingData, 0)
-	}
-
-	for key, SnssaiData := range smPolicyData.SmPolicySnssaiData {
-		tmpSmPolicyDnnData := make(map[string]models.SmPolicyDnnData)
-		for escapedDnn, dnn := range SnssaiData.SmPolicyDnnData {
-			dnnKey := UnescapeDnn(escapedDnn)
-			tmpSmPolicyDnnData[dnnKey] = dnn
-		}
-		SnssaiData.SmPolicyDnnData = tmpSmPolicyDnnData
-		smPolicyData.SmPolicySnssaiData[key] = SnssaiData
-	}
-
-	subsData = SubsData{
-		PlmnID:                            servingPlmnId,
-		UeId:                              ueId,
-		WebAuthenticationSubscription:     authSubsData,
-		AccessAndMobilitySubscriptionData: amDataData,
-		SessionManagementSubscriptionData: smDataData,
-		SmfSelectionSubscriptionData:      smfSelData,
-		AmPolicyData:                      amPolicyData,
-		SmPolicyData:                      smPolicyData,
-		FlowRules:                         flowRules,
-		QosFlows:                          qosFlows,
-		ChargingDatas:                     chargingDatas,
-	}
-
-	c.JSON(http.StatusOK, subsData)
+	// [MONGO REMOVED] MongoDB fallback for subscribers that are not in the TA (decisions D37).
+	// The core reads only the TA, so such a subscriber cannot register anyway; copy it
+	// once with "webconsole --migrate-mongo-to-ta" instead.
+	// mongoData, err := mongoSubsData(ueId, servingPlmnId)
+	c.JSON(http.StatusNotFound, gin.H{"cause": "subscriber not found"})
 }
 
 // Post subscriber by IMSI(ueId) and PlmnID(servingPlmnId)
@@ -1152,48 +1003,36 @@ func PostSubscriberByID(c *gin.Context) {
 	for i := 0; i < userNumberTemp; i++ {
 		ueId = fmt.Sprintf("imsi-%015d", ueIdTemp)
 		if gpsiInt != 0 {
-			if !validate(ueId, gpsi) {
-				logger.ProcLog.Errorf("duplicate gpsi: %v", gpsi)
-				c.JSON(http.StatusBadRequest, gin.H{
-					"cause": "duplicate gpsi",
-				})
-				return
-			}
+			// [MONGO REMOVED] duplicate check in MongoDB's identity map; provision.Create
+			// refuses a GPSI of another subscriber (400 "duplicate gpsi"), decisions D34.
+			// if !validate(ueId, gpsi) { ... "duplicate gpsi" ... }
 			gpsiInt += 1
 		}
 		ueIdTemp += 1
 
 		subsData.AccessAndMobilitySubscriptionData.Gpsis[0] = gpsi
-		filterUeIdOnly := bson.M{"ueId": ueId}
-
-		// Lookup same UE ID of other tenant's subscription.
-		if claims != nil {
-			authSubsDataInterface, err_get := mongoapi.RestfulAPIGetOne(authWebSubsDataColl, filterUeIdOnly)
-			if err_get != nil {
-				logger.ProcLog.Errorf("PostSubscriberByID err: %+v", err_get)
-				c.JSON(http.StatusInternalServerError, gin.H{})
-				return
-			}
-			if len(authSubsDataInterface) > 0 {
-				c.JSON(http.StatusConflict, gin.H{"cause": ueId + " already exists"})
-				return
-			}
-		}
-		// TA first: if it fails, nothing is written to MongoDB (the identity map included).
-		if taErr := TaSaveSubscriber(c.Request.Context(), ueId, servingPlmnId, &subsData, true); taErr != nil {
+		// [MONGO REMOVED] "already exists" check of any tenant in MongoDB; provision.Create
+		// answers ErrExists (409) for a subscriber of any tenant.
+		// filterUeIdOnly := bson.M{"ueId": ueId}
+		// if claims != nil { authSubsDataInterface, err_get := mongoapi.RestfulAPIGetOne(
+		// 	authWebSubsDataColl, filterUeIdOnly) ... 409 if found }
+		// The TA is the only store (decisions D37); it also keeps the GPSI map (D34) and
+		// the tenant (D35).
+		if taErr := TaSaveSubscriber(c.Request.Context(), ueId, servingPlmnId, &subsData, true,
+			tenantOf(claims)); taErr != nil {
 			taErrorResponse(c, ueId, taErr)
 			return
 		}
-		// create a msisdn-supi map
-		logger.ProcLog.Infof("PostSubscriberByID gpsi: %+v", subsData.AccessAndMobilitySubscriptionData.Gpsis[0])
-		identityDataOperation(ueId, gpsi, "post")
-		dbOperation(ueId, servingPlmnId, "post", &subsData, nil, claims, false)
+		// [MONGO REMOVED] MongoDB copy of the subscriber and of the msisdn-supi map:
+		// identityDataOperation(ueId, gpsi, "post")
+		// dbOperation(ueId, servingPlmnId, "post", &subsData, nil, claims, false)
 	}
 	c.JSON(http.StatusCreated, gin.H{})
 }
 
 // ctfang
 
+//nolint:unused // [MONGO REMOVED] MongoDB-only, kept for upstream merges (decisions D37)
 func validate(supi string, gpsi string) bool {
 	// If GPSI is empty, skip to check it.
 	if gpsi == "msisdn-" {
@@ -1211,6 +1050,7 @@ func validate(supi string, gpsi string) bool {
 	}
 }
 
+//nolint:unused // [MONGO REMOVED] MongoDB-only, kept for upstream merges (decisions D37)
 func identityDataOperation(supi string, gpsi string, method string) {
 	filter := bson.M{"ueId": supi}
 	data := bson.M{"ueId": supi, "gpsi": gpsi}
@@ -1229,6 +1069,10 @@ func identityDataOperation(supi string, gpsi string, method string) {
 	}
 }
 
+// sendRechargeNotification was called by dbOperation only (quota change of a running
+// session). Not wired to the TA path: see docs/ta-integration/webconsole.md, known limits.
+//
+//nolint:unused // [MONGO REMOVED] kept for upstream merges (decisions D37)
 func sendRechargeNotification(ueId string, rg int32) {
 	logger.ProcLog.Infoln("Send Notification to CHF due to quota change")
 	webuiSelf := webui_context.GetSelf()
@@ -1272,6 +1116,7 @@ func sendRechargeNotification(ueId string, rg int32) {
 	}
 }
 
+//nolint:unused // [MONGO REMOVED] MongoDB-only, kept for upstream merges (decisions D37)
 func dbOperation(
 	ueId string,
 	servingPlmnId string,
@@ -1567,27 +1412,22 @@ func PutSubscriberByID(c *gin.Context) {
 	}
 	ueId := c.Param("ueId")
 	servingPlmnId := c.Param("servingPlmnId")
-	// modify a gpsi-supi map
-	gpsi := getMsisdn(toBsonM(subsData.AccessAndMobilitySubscriptionData)["gpsis"])
-	if !validate(ueId, gpsi) {
-		logger.ProcLog.Errorf("duplicate gpsi: %v", gpsi)
-		c.JSON(http.StatusBadRequest, gin.H{
-			"cause": "duplicate gpsi",
-		})
-		return
-	}
+	// [MONGO REMOVED] duplicate GPSI check in MongoDB; provision.Put refuses a GPSI of
+	// another subscriber (400 "duplicate gpsi"), decisions D34.
+	// gpsi := getMsisdn(toBsonM(subsData.AccessAndMobilitySubscriptionData)["gpsis"])
+	// if !validate(ueId, gpsi) { ... "duplicate gpsi" ... }
 
-	// TA first: if it fails, nothing is written to MongoDB (the identity map included).
-	if err := TaSaveSubscriber(c.Request.Context(), ueId, servingPlmnId, &subsData, false); err != nil {
+	// The TA is the only store (decisions D37). PUT keeps the stored tenant ("" = no
+	// change), as the MongoDB PUT did (claims nil).
+	if err := TaSaveSubscriber(c.Request.Context(), ueId, servingPlmnId, &subsData, false, ""); err != nil {
 		taErrorResponse(c, ueId, err)
 		return
 	}
 
-	logger.ProcLog.Infof("PutSubscriberByID gpsi: %+v", gpsi)
-	identityDataOperation(ueId, gpsi, "put")
-
-	var claims jwt.MapClaims = nil
-	dbOperation(ueId, servingPlmnId, "put", &subsData, nil, claims, false)
+	// [MONGO REMOVED] MongoDB copy of the subscriber and of the msisdn-supi map:
+	// identityDataOperation(ueId, gpsi, "put")
+	// var claims jwt.MapClaims = nil
+	// dbOperation(ueId, servingPlmnId, "put", &subsData, nil, claims, false)
 	c.Status(http.StatusNoContent)
 }
 
@@ -1606,96 +1446,100 @@ func PatchSubscriberByID(c *gin.Context) {
 	}
 
 	ueId := c.Param("ueId")
-	supi := gpsiToSupi(ueId)
+	supi, err := gpsiToSupi(c.Request.Context(), ueId)
+	if err != nil {
+		taErrorResponse(c, "", err)
+		return
+	}
 	servingPlmnId := c.Param("servingPlmnId")
 	// checking whether gpsi is successfully transformed to supi or not
-	if ueId == "" {
+	if supi == "" { // upstream checked ueId here, so an unknown GPSI went on with ""
 		logger.ProcLog.Errorf("PatchSubscriberByID err: gpsi does not exists")
 		c.JSON(http.StatusNotFound, gin.H{
 			"cause": "gpsi does not exists",
 		})
 		return
 	}
-	filterUeIdOnly := bson.M{"ueId": supi}
-	filter := bson.M{"ueId": supi, "servingPlmnId": servingPlmnId}
-
-	webAuthSubsBsonM := toBsonM(subsData.WebAuthenticationSubscription)
-	webAuthSubsBsonM["ueId"] = supi
-
-	authSubs, errModels := WebAuthSubToModels(subsData.WebAuthenticationSubscription)
-	if errModels != nil {
-		logger.ProcLog.Errorf("WebAuthSubToModels err: %+v", errModels)
-	}
-	authSubsBsonM := toBsonM(authSubs)
-	authSubsBsonM["ueId"] = ueId
-
-	amDataBsonM := toBsonM(subsData.AccessAndMobilitySubscriptionData)
-	amDataBsonM["ueId"] = supi
-	amDataBsonM["servingPlmnId"] = servingPlmnId
-
-	// TA first (decisions D19): if it fails, MongoDB is not patched. Only the records
-	// this PATCH changes in MongoDB below are written (TaPatchSubscriber).
-	if err := TaPatchSubscriber(c.Request.Context(), supi, servingPlmnId, &subsData); err != nil {
-		taErrorResponse(c, supi, err)
+	// The TA is the only store (decisions D37). It merges the body into the stored
+	// records, as the MongoDB PATCH below did (RestfulAPIMergePatch).
+	if taErr := TaPatchSubscriber(c.Request.Context(), supi, servingPlmnId, &subsData); taErr != nil {
+		taErrorResponse(c, supi, taErr)
 		return
 	}
 
-	// Replace all data with new one
-	if err := mongoapi.RestfulAPIDeleteMany(smDataColl, filter); err != nil {
-		logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	for _, data := range subsData.SessionManagementSubscriptionData {
-		smDataBsonM := toBsonM(data)
-		smDataBsonM["ueId"] = supi
-		smDataBsonM["servingPlmnId"] = servingPlmnId
-		filterSmData := bson.M{"ueId": supi, "servingPlmnId": servingPlmnId, "snssai": data.SingleNssai}
-		if err := mongoapi.RestfulAPIMergePatch(smDataColl, filterSmData, smDataBsonM); err != nil {
-			logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
-			c.JSON(http.StatusInternalServerError, gin.H{})
-			return
-		}
-	}
-
-	smfSelSubsBsonM := toBsonM(subsData.SmfSelectionSubscriptionData)
-	smfSelSubsBsonM["ueId"] = supi
-	smfSelSubsBsonM["servingPlmnId"] = servingPlmnId
-	amPolicyDataBsonM := toBsonM(subsData.AmPolicyData)
-	amPolicyDataBsonM["ueId"] = supi
-	smPolicyDataBsonM := toBsonM(subsData.SmPolicyData)
-	smPolicyDataBsonM["ueId"] = supi
-
-	if err := mongoapi.RestfulAPIMergePatch(authWebSubsDataColl, filterUeIdOnly, webAuthSubsBsonM); err != nil {
-		logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	if err := mongoapi.RestfulAPIMergePatch(authSubsDataColl, filterUeIdOnly, authSubsBsonM); err != nil {
-		logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	if err := mongoapi.RestfulAPIMergePatch(amDataColl, filter, amDataBsonM); err != nil {
-		logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	if err := mongoapi.RestfulAPIMergePatch(smfSelDataColl, filter, smfSelSubsBsonM); err != nil {
-		logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	if err := mongoapi.RestfulAPIMergePatch(amPolicyDataColl, filterUeIdOnly, amPolicyDataBsonM); err != nil {
-		logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	if err := mongoapi.RestfulAPIMergePatch(smPolicyDataColl, filterUeIdOnly, smPolicyDataBsonM); err != nil {
-		logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
+	// [MONGO REMOVED] MongoDB copy of the subscriber (decisions D37). Was:
+	// filterUeIdOnly := bson.M{"ueId": supi}
+	// filter := bson.M{"ueId": supi, "servingPlmnId": servingPlmnId}
+	//
+	// webAuthSubsBsonM := toBsonM(subsData.WebAuthenticationSubscription)
+	// webAuthSubsBsonM["ueId"] = supi
+	//
+	// authSubs, errModels := WebAuthSubToModels(subsData.WebAuthenticationSubscription)
+	// if errModels != nil {
+	// 	logger.ProcLog.Errorf("WebAuthSubToModels err: %+v", errModels)
+	// }
+	// authSubsBsonM := toBsonM(authSubs)
+	// authSubsBsonM["ueId"] = ueId
+	//
+	// amDataBsonM := toBsonM(subsData.AccessAndMobilitySubscriptionData)
+	// amDataBsonM["ueId"] = supi
+	// amDataBsonM["servingPlmnId"] = servingPlmnId
+	// // Replace all data with new one
+	// if err := mongoapi.RestfulAPIDeleteMany(smDataColl, filter); err != nil {
+	// 	logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
+	// 	c.JSON(http.StatusInternalServerError, gin.H{})
+	// 	return
+	// }
+	// for _, data := range subsData.SessionManagementSubscriptionData {
+	// 	smDataBsonM := toBsonM(data)
+	// 	smDataBsonM["ueId"] = supi
+	// 	smDataBsonM["servingPlmnId"] = servingPlmnId
+	// 	filterSmData := bson.M{"ueId": supi, "servingPlmnId": servingPlmnId, "snssai": data.SingleNssai}
+	// 	if err := mongoapi.RestfulAPIMergePatch(smDataColl, filterSmData, smDataBsonM); err != nil {
+	// 		logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
+	// 		c.JSON(http.StatusInternalServerError, gin.H{})
+	// 		return
+	// 	}
+	// }
+	//
+	// smfSelSubsBsonM := toBsonM(subsData.SmfSelectionSubscriptionData)
+	// smfSelSubsBsonM["ueId"] = supi
+	// smfSelSubsBsonM["servingPlmnId"] = servingPlmnId
+	// amPolicyDataBsonM := toBsonM(subsData.AmPolicyData)
+	// amPolicyDataBsonM["ueId"] = supi
+	// smPolicyDataBsonM := toBsonM(subsData.SmPolicyData)
+	// smPolicyDataBsonM["ueId"] = supi
+	//
+	// if err := mongoapi.RestfulAPIMergePatch(authWebSubsDataColl, filterUeIdOnly, webAuthSubsBsonM); err != nil {
+	// 	logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
+	// 	c.JSON(http.StatusInternalServerError, gin.H{})
+	// 	return
+	// }
+	// if err := mongoapi.RestfulAPIMergePatch(authSubsDataColl, filterUeIdOnly, authSubsBsonM); err != nil {
+	// 	logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
+	// 	c.JSON(http.StatusInternalServerError, gin.H{})
+	// 	return
+	// }
+	// if err := mongoapi.RestfulAPIMergePatch(amDataColl, filter, amDataBsonM); err != nil {
+	// 	logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
+	// 	c.JSON(http.StatusInternalServerError, gin.H{})
+	// 	return
+	// }
+	// if err := mongoapi.RestfulAPIMergePatch(smfSelDataColl, filter, smfSelSubsBsonM); err != nil {
+	// 	logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
+	// 	c.JSON(http.StatusInternalServerError, gin.H{})
+	// 	return
+	// }
+	// if err := mongoapi.RestfulAPIMergePatch(amPolicyDataColl, filterUeIdOnly, amPolicyDataBsonM); err != nil {
+	// 	logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
+	// 	c.JSON(http.StatusInternalServerError, gin.H{})
+	// 	return
+	// }
+	// if err := mongoapi.RestfulAPIMergePatch(smPolicyDataColl, filterUeIdOnly, smPolicyDataBsonM); err != nil {
+	// 	logger.ProcLog.Errorf("PatchSubscriberByID err: %+v", err)
+	// 	c.JSON(http.StatusInternalServerError, gin.H{})
+	// 	return
+	// }
 
 	c.Status(http.StatusNoContent)
 }
@@ -1720,9 +1564,13 @@ func removeCdrFile(cdrFilePath string) {
 func DeleteSubscriberByID(c *gin.Context) {
 	setCorsHeader(c)
 	logger.ProcLog.Infoln("Delete One Subscriber Data")
-	ueId := c.Param("ueId")
-	supi := gpsiToSupi(ueId)
-	servingPlmnId := c.Param("servingPlmnId")
+	supi, err := gpsiToSupi(c.Request.Context(), c.Param("ueId"))
+	if err != nil {
+		taErrorResponse(c, "", err)
+		return
+	}
+	// [MONGO REMOVED] servingPlmnId := c.Param("servingPlmnId") (used by the MongoDB delete;
+	// the TA delete removes the subscriber in all PLMNs, decisions D31)
 	// checking whether supi is successfully transformed to supi or not
 	if supi == "" {
 		logger.ProcLog.Errorf("DeleteSubscriberByID err: supi does not exists")
@@ -1731,13 +1579,13 @@ func DeleteSubscriberByID(c *gin.Context) {
 		})
 		return
 	}
-	// TA first: if it fails, MongoDB keeps the subscriber, so a retry sees the same state.
-	if err := TaDeleteSubscriber(c.Request.Context(), supi); err != nil {
+	if err = TaDeleteSubscriber(c.Request.Context(), supi); err != nil {
 		taErrorResponse(c, supi, err)
 		return
 	}
-	var claims jwt.MapClaims = nil
-	dbOperation(supi, servingPlmnId, "delete", nil, nil, claims, false)
+	// [MONGO REMOVED] MongoDB copy of the subscriber (decisions D37):
+	// var claims jwt.MapClaims = nil
+	// dbOperation(supi, servingPlmnId, "delete", nil, nil, claims, false)
 
 	CdrFilePath := "/tmp/webconsole/"
 	removeCdrFile(CdrFilePath)
@@ -1758,22 +1606,27 @@ func DeleteMultipleSubscribers(c *gin.Context) {
 		return
 	}
 
-	// One subscriber at a time, TA first, then its MongoDB rows: if the TA fails at
-	// subscriber k, subscribers 1..k-1 are gone from both stores and k.. are in both.
-	var claims jwt.MapClaims = nil
+	// One subscriber at a time: if the TA fails at subscriber k, subscribers 1..k-1 are
+	// gone and k.. are still there.
 	for _, s := range subsDatas {
 		if s == nil {
 			continue
 		}
-		supi := gpsiToSupi(s.UeId) // as DeleteSubscriberByID does
-		if supi == "" {
-			continue // a GPSI without a SUPI: nothing to delete in either store
+		supi, err := gpsiToSupi(c.Request.Context(), s.UeId) // as DeleteSubscriberByID does
+		if err != nil {
+			taErrorResponse(c, "", err)
+			return
 		}
-		if err := TaDeleteSubscriber(c.Request.Context(), supi); err != nil {
+		if supi == "" {
+			continue // a GPSI without a SUPI: nothing to delete
+		}
+		if err = TaDeleteSubscriber(c.Request.Context(), supi); err != nil {
 			taErrorResponse(c, s.UeId, err)
 			return
 		}
-		dbOperation("", "", "delete", nil, []*SubsListIE{{PlmnID: s.PlmnID, UeId: supi, Gpsi: s.Gpsi}}, claims, true)
+		// [MONGO REMOVED] MongoDB copy of the subscriber (decisions D37):
+		// dbOperation("", "", "delete", nil, []*SubsListIE{{PlmnID: s.PlmnID, UeId: supi, Gpsi: s.Gpsi}},
+		// 	claims, true)
 	}
 
 	c.Status(http.StatusNoContent)

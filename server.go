@@ -43,6 +43,14 @@ func main() {
 			Aliases: []string{"l"},
 			Usage:   "Output NF log to `FILE`",
 		},
+		&cli.BoolFlag{
+			Name:  "migrate-mongo-to-ta",
+			Usage: "Copy the subscribers that exist only in MongoDB into the trust anchor, then exit",
+		},
+		&cli.BoolFlag{
+			Name:  "dry-run",
+			Usage: "With --migrate-mongo-to-ta: only report what would be copied",
+		},
 	}
 	if err := app.Run(os.Args); err != nil {
 		logger.MainLog.Errorf("WEBUI Run error: %v\n", err)
@@ -62,6 +70,10 @@ func action(cliCtx *cli.Context) error {
 		return err
 	}
 	factory.WebuiConfig = cfg
+
+	if cliCtx.Bool("migrate-mongo-to-ta") {
+		return webui_service.RunMigration(cliCtx.Bool("dry-run"))
+	}
 
 	webui, err := webui_service.NewApp(cfg)
 	if err != nil {

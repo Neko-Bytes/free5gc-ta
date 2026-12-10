@@ -114,18 +114,18 @@ func GetChargingData(c *gin.Context) {
 		return
 	}
 
-	filter := bson.M{
-		"chargingMethod": chargingMethod,
-		"ratingGroup":    nil,
-	}
-	chargingDataInterface, err := mongoapi.RestfulAPIGetMany(chargingDataColl, filter)
+	// The provisioned charging data is in the TA (decisions D36); MongoDB holds only PCF's
+	// per-session copies, which have a ratingGroup and were never listed here.
+	// [MONGO REMOVED] Was:
+	// filter := bson.M{"chargingMethod": chargingMethod, "ratingGroup": nil}
+	// chargingDataInterface, err := mongoapi.RestfulAPIGetMany(chargingDataColl, filter)
+	docs, err := TaChargingDocs(c.Request.Context(), chargingMethod)
 	if err != nil {
-		logger.BillingLog.Errorf("mongoapi error: %+v", err)
+		taErrorResponse(c, "", err)
+		return
 	}
 
-	chargingDataBsonA := toBsonA(chargingDataInterface)
-
-	c.JSON(http.StatusOK, chargingDataBsonA)
+	c.JSON(http.StatusOK, docs)
 }
 
 func GetChargingRecord(c *gin.Context) {
