@@ -113,6 +113,8 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 - [x] Submodule pointers = release v4.2.3 again; UDR fork merged with upstream v1.4.4, webconsole fork
       with v1.4.5 (decisions D23). Fixed the test build (`openapi`) and the NF config validation errors
 - [ ] Rebuild `bin/` (`make all`): the binaries are from the old NF versions
+- [x] UDR handlers back to upstream semantics (collation, merge patch, patch-extend, delete errors;
+      decisions D25, D26); `tastore` skips unchanged writes (D27)
 - [ ] Tests that do not call `InsertUeToMongoDB` (`non3gpp_test.go`, `tngf_test.go`): not checked
 - [ ] `./test.sh TestRegistration` passes with UDR on TA (needs the Docker TA and MongoDB:
       PCF and CHF read flow rules, QoS flows and charging data from MongoDB directly)

@@ -273,3 +273,24 @@ webconsole with an unchanged copy of `config/webuicfg.yaml`. Login `admin`/`free
   compares the stored auth record field by field. Green with `-race`.
 - Environment, for the user: gtp5g 0.9.16 is built for kernels 6.8.0-117 and -124 only; running kernel
   is 6.8.0-155. Rebuild from `~/gtp5g`.
+
+## 2026-12-10 — Phase 7, step 4: second run; UDR handler parity, no-op writes
+
+- Second `TestRegistration` run (user's log): `[tasdk] connected` → NRF → registration, 5G-AKA, SQN
+  PATCH, AMF registration all OK through the TA. PDU session failed: UDR answered sm-data for
+  `{"sst":1,"sd":"fedcba"}` with an empty list; the subscriber has `FEDCBA`.
+- Cause: upstream queries with `COLLATION_STRENGTH_IGNORE_CASE`; the pre-tasdk Mongo removal dropped it
+  in 4 handlers (and passed `0`, an invalid strength, in `default.go`). Fix: D25, UDR commit `94dc810`.
+  `TestGetManySmDataIgnoreCase` replays the case; a mutation check (fix disabled) makes it fail.
+- Review of the whole handler diff against upstream v1.4.4 found more behaviour changes from that
+  rewrite (D26): UePolicySet and SmData PATCH were `$set` instead of merge patch; operator-specific
+  data PATCH patched the whole record instead of `operatorSpecificDataContainerMap` (paths wrong, GET
+  never sees the change); influence-data DELETE swallowed TA errors (204 instead of 500); 7 empty
+  `else {}` blocks. Fix: `DbConnector.MergePatchDataToDB`, `JSONPatchExtendDataToDB`, `DeleteOneFromDB`
+  (Mongo: the `mongoapi` call; TA: tested in `connector_test.go`); handlers = upstream text with
+  `p.X`. The remaining diff is only `mongoapi.X` → `p.X` (plus `GetOne` → `GetDataFromDB`).
+- Found on the way: `tastore.Put` and `Update` wrote even when the data did not change (rule: no
+  write without a change). Fix: D27. New tests in `tastore/store_test.go`.
+- Checks: tasdk, UDR, webconsole backend: gofmt, vet, `go test -race ./...` green. Test module builds;
+  `TestUeTaData` green. Interop tests compile (`-tags=interop`), not run (they write into the TA).
+- Docs: `udr.md` (handler rule, methods, known upstream bugs), `tasdk.md` (tastore rules), D9 corrected.

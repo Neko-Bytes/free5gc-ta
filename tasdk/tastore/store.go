@@ -64,7 +64,8 @@ func (s *Store) Get(ctx context.Context, k Key) ([]byte, error) {
 }
 
 // Put stores data (JSON) as a record of type typ. created is true if no record
-// existed before (Nudr: 201 Created instead of 200/204).
+// existed before (Nudr: 201 Created instead of 200/204). If the record already holds
+// this data, nothing is written (every TA write is a permanent audit-log entry).
 func (s *Store) Put(ctx context.Context, k Key, typ string, data []byte) (created bool, err error) {
 	value, err := encodeRecord(typ, data)
 	if err != nil {
@@ -74,9 +75,17 @@ func (s *Store) Put(ctx context.Context, k Key, typ string, data []byte) (create
 	unlock := s.locks.lock(k)
 	defer unlock()
 
-	existed, err := s.exists(ctx, k)
+	raw, err := s.b.Read(ctx, k.location())
 	if err != nil {
 		return false, fmt.Errorf("tastore put %s: %w", k, err)
+	}
+	_, err = decode(raw)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return false, fmt.Errorf("tastore put %s: %w", k, err)
+	}
+	existed := err == nil
+	if existed && sameRecord(raw, typ, data) {
+		return false, nil
 	}
 	if err := s.b.Write(ctx, k.location(), value); err != nil {
 		return false, fmt.Errorf("tastore put %s: %w", k, err)
@@ -129,11 +138,13 @@ func (s *Store) List(ctx context.Context, owner uint64, category byte, prefix st
 
 // UpdateFunc gets the current JSON data (nil if the record does not exist) and returns
 // the new JSON data. Returning an error cancels the update; nothing is written.
+// Returning nil data leaves the record as it is (nothing is written, no error).
 type UpdateFunc func(current []byte) (updated []byte, err error)
 
 // Update is a read-modify-write that holds the key's lock the whole time, so two
 // updates of the same key in this process cannot lose each other's change
 // (e.g. two parallel SQN patches). It returns the data before and after.
+// Nothing is written if the new data equals the stored record.
 func (s *Store) Update(ctx context.Context, k Key, typ string, fn UpdateFunc) (before, after []byte, err error) {
 	unlock := s.locks.lock(k)
 	defer unlock()
@@ -150,6 +161,12 @@ func (s *Store) Update(ctx context.Context, k Key, typ string, fn UpdateFunc) (b
 	after, err = fn(before)
 	if err != nil {
 		return nil, nil, fmt.Errorf("tastore update %s: %w", k, err)
+	}
+	if after == nil {
+		return before, before, nil
+	}
+	if before != nil && sameRecord(raw, typ, after) {
+		return before, after, nil
 	}
 	value, err := encodeRecord(typ, after)
 	if err != nil {

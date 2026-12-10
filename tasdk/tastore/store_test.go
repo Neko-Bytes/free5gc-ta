@@ -205,3 +205,57 @@ func stringMap(m map[string][]byte) map[string]string {
 	}
 	return out
 }
+
+// Every TA write is a permanent audit-log entry: writing the same data again must not write.
+func TestUnchangedDataIsNotWritten(t *testing.T) {
+	ctx := context.Background()
+	s, b := newTestStore()
+	if _, err := s.Put(ctx, authKey, "authSubs", []byte(`{"a":1,"b":{"c":"x"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	writes := b.Writes()
+
+	// Same data, other key order and spacing.
+	created, err := s.Put(ctx, authKey, "authSubs", []byte(`{ "b": {"c":"x"}, "a": 1 }`))
+	if err != nil || created {
+		t.Fatalf("Put same data = (%v, %v), want (false, nil)", created, err)
+	}
+	before, after, err := s.Update(ctx, authKey, "authSubs", func(cur []byte) ([]byte, error) { return cur, nil })
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("Update unchanged = (%s, %s, %v)", before, after, err)
+	}
+	if b.Writes() != writes {
+		t.Errorf("unchanged Put/Update wrote %d times, want 0", b.Writes()-writes)
+	}
+
+	// A real change, or the same data under another type, is written.
+	for _, w := range []struct{ typ, data string }{{"authSubs", `{"a":2,"b":{"c":"x"}}`}, {"other", `{"a":2,"b":{"c":"x"}}`}} {
+		if _, err := s.Put(ctx, authKey, w.typ, []byte(w.data)); err != nil {
+			t.Fatal(err)
+		}
+		writes++
+	}
+	if b.Writes() != writes {
+		t.Errorf("changed Puts: %d writes, want %d", b.Writes(), writes)
+	}
+}
+
+// Legacy (pre-envelope) data is rewritten even if equal: the stored form changes.
+func TestLegacyDataIsRewrittenAsEnvelope(t *testing.T) {
+	s, b := newTestStore()
+	b.SetRaw(authKey.location(), []byte(`{"a":1}`))
+	if _, err := s.Put(context.Background(), authKey, "authSubs", []byte(`{"a":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if b.Writes() != 1 {
+		t.Errorf("legacy record: %d writes, want 1", b.Writes())
+	}
+}
+
+func TestUpdateReturningNilWritesNothing(t *testing.T) {
+	s, b := newTestStore()
+	before, after, err := s.Update(context.Background(), authKey, "x", func([]byte) ([]byte, error) { return nil, nil })
+	if err != nil || before != nil || after != nil || b.Writes() != 0 {
+		t.Errorf("Update(nil) = (%q, %q, %v), %d writes; want nothing", before, after, err, b.Writes())
+	}
+}

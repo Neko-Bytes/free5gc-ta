@@ -13,23 +13,29 @@ The first TA connector (`internal/database/tadb` + `internal/ta`) was removed in
 
 ## The new connector: `internal/database/tasdkdb`
 
-UDR's handlers (`internal/sbi/processor/*.go`) are upstream code and were **not changed**.
-They call the `DbConnector` interface (`internal/database/database.go`) with a MongoDB
-collection name and a MongoDB filter. `tasdkdb.Connector` implements that interface:
+UDR's handlers (`internal/sbi/processor/*.go`) are upstream code. The **only** change: each
+`mongoapi.X(...)` call is `p.X(...)` on the `DbConnector` interface (`internal/database/database.go`),
+with the same arguments (decisions D26). Check it with
+`git diff -U0 v1.4.4 -- internal/sbi | grep '^[-+]'`. They pass a MongoDB collection name and a
+MongoDB filter. Both `mongodb.MongoDbConnector` and `tasdkdb.Connector` implement the interface:
 
 | Method | What it does |
 |---|---|
 | `GetDataFromDB` | read one record (schema → phonebook → `tastore.Get`) |
 | `PutDataToDB` | merge the given fields into the record, like MongoDB's `$set`; returns "existed before" |
 | `PatchDataToDBAndNotify` | apply a JSON Patch (RFC 6902); the record must exist |
-| `DeleteDataFromDB` | write a tombstone |
+| `MergePatchDataToDB` | JSON merge patch (RFC 7396); missing record: no write, no error (like `mongoapi`) |
+| `JSONPatchExtendDataToDB` | JSON Patch on one field of the record (`operatorSpecificDataContainerMap`) |
+| `DeleteDataFromDB` / `DeleteOneFromDB` | write a tombstone; the second returns the error |
 | `GetManyFromDB` | list by key prefix, then keep records that match the filter (`filter.go`) |
+| `GetManyFromDBWithArg` | same, with a collation: `IGNORE_CASE` compares strings without case |
 | `DeleteOwnerFromDB` | not supported: removing subscribers is the webconsole's job |
 
 Rules:
 - UDR **never creates** a TA owner. A request for an unknown subscriber gets 404 `USER_NOT_FOUND`.
 - A TA failure is a 500, never a 404.
 - `GetManyFromDB` for an unknown subscriber returns an empty list (as MongoDB did).
+- No TA write when the data does not change (`tastore`): the audit log keeps every write.
 - `filter.go` understands only the filter shapes UDR uses (`=`, `a.b`, `$exists`, `$in`, `$and`, `$or`).
   Anything else is an error, so a new upstream filter cannot be silently ignored.
 
@@ -68,7 +74,10 @@ A missing `addr` stops UDR at startup with a clear message. Tests: `pkg/factory/
 ## Known limits (not fixed yet)
 
 - Some upstream handlers log a failed PUT and still answer 204
-  (e.g. `processor/amf3_gpp_access_registration_document.go`). Handler code was left unchanged.
+  (e.g. `processor/amf3_gpp_access_registration_document.go`). Upstream behaviour (also with MongoDB);
+  a fix belongs upstream.
+- `PolicyDataUesUeIdSmDataPatchProcedure` writes 204 and then a 403 body on success (missing
+  `return`, upstream `processor/default.go`). Upstream bug, not changed.
 - Identity lookup by GPSI does not work: the phonebook is keyed by SUPI only.
 - The per-record lock works inside one UDR process only. The TA has no "write only if unchanged"
   call, so two UDR instances could still overwrite each other.

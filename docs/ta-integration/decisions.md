@@ -34,8 +34,10 @@ not even do it. Creating subscribers is the webconsole's job.
 Why: a TA outage must not look like "subscriber has no data".
 
 **D9. PUT merges like MongoDB's `$set`; PATCH uses the same JSON-Patch library as the Mongo path.**
-Why: one upstream handler uses PUT as a partial update (`processor/default.go`, UePolicySet patch);
-behaving like MongoDB keeps upstream handlers correct.
+Why: `mongoapi.RestfulAPIPutOne` is a top-level `$set`; behaving like MongoDB keeps upstream handlers
+correct. **Correction (2026-12-10):** the reason given before ("UePolicySet patch uses PUT") described
+the fork's rewritten handler. Upstream uses `RestfulAPIMergePatch` there; it is a merge patch again
+(D26).
 
 **D10. A lock per key inside the process for read-modify-write.**
 Why: two parallel SQN updates must not lose one. Limit: the TA has no conditional write, so this
@@ -106,3 +108,25 @@ SQN) fails (the upstream handler answers 500 MODIFY_NOT_ALLOWED,
 Why accepted: operator action, bounded by the TTL; the real fix is push invalidation
 (`subscribe_value_updates`, phase 8). Not done: a retry-on-404 or uncached writes: they cost a TA
 read per request and still miss PUTs and empty lists. Lower the TTL if this matters before phase 8.
+
+**D25. The connector honours the collation strength the handler passes.**
+`GetManyFromDBWithArg`: `COLLATION_STRENGTH_DEFAULT` = exact, `COLLATION_STRENGTH_IGNORE_CASE` =
+`strings.EqualFold` in `filter.go`; any other strength is an error. Why: upstream asks MongoDB for
+case-insensitive matches (e.g. slice SD: the SMF sent `fedcba`, the subscriber has `FEDCBA`;
+TestRegistration failed with "SessionManagementSubscriptionData from UDM is nil"). `GetDataFromDBWithArg`
+needs nothing: a record is found by its key, and key parameters have one spelling.
+
+**D26. UDR handlers differ from upstream only by `mongoapi.X(...)` → `p.X(...)`.**
+Why: the pre-tasdk Mongo removal rewrote handlers and changed behaviour on the way (dropped collations,
+merge patch → `$set`, patch on the whole record instead of one field, delete errors swallowed). The
+semantics now live in `DbConnector` (both backends) and are tested there. When upstream adds a
+`mongoapi` call: add the matching `DbConnector` method, do not rewrite the handler.
+Deliberate differences from `mongoapi`, documented in the code: RFC 7396 `null` removes a field (Mongo's
+`$set` keeps it); `JSONPatchExtendDataToDB` writes the patched field back into the field (Mongo writes
+its contents to the top level, which the GET handler never reads).
+Not done: fix upstream bugs in handlers (204 after a failed PUT; SmData PATCH missing `return`).
+
+**D27. `tastore` writes nothing when nothing changes.** `Put` and `Update` compare the new data with the
+stored live record (same type, JSON-equal). Why: every TA write is a permanent audit-log entry, and every
+writer (UDR PUT/PATCH, webconsole save, phonebook) goes through `tastore`, so the rule lives there once.
+Legacy (pre-envelope) values are rewritten once. Numbers are compared as text (`1` ≠ `1.0` → write).

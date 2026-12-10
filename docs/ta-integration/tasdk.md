@@ -40,8 +40,11 @@ Read the packages from the bottom up, in this order.
   - Values without the envelope (written by the old code) are returned unchanged.
   - Errors from the TA are passed on, never turned into `ErrNotFound`.
   - `Update` holds a lock for that one key during read-modify-write. Limit: only inside one process.
-  - `Delete` of a missing record writes nothing (every TA write stays in the audit log forever).
-- **Tests:** `envelope_test.go` (every accepted format), `store_test.go` (50 parallel updates lose nothing).
+  - Nothing is written when nothing changes (every TA write stays in the audit log forever):
+    `Delete` of a missing record; `Put`/`Update` with data JSON-equal to the stored record of the same
+    type (key order does not count). Legacy values are still rewritten once, as an envelope.
+  - An `UpdateFunc` that returns `nil` data leaves the record as it is (no write, no error).
+- **Tests:** `envelope_test.go` (every accepted format), `store_test.go` (50 parallel updates lose nothing; unchanged data is not written).
 
 ## schema — where each kind of data lives
 

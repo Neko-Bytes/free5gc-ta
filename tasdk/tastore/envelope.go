@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 )
 
 // formatVersion is the envelope version this code writes and reads.
@@ -73,4 +74,38 @@ func decode(raw []byte) ([]byte, error) {
 		return nil, ErrNotFound
 	}
 	return env.Data, nil
+}
+
+// sameRecord reports whether raw already stores data as a live record of type typ, so
+// writing it again would change nothing. Legacy values, tombstones and other types are
+// not the same: writing them changes the stored form.
+func sameRecord(raw []byte, typ string, data []byte) bool {
+	var env envelope
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &env); err != nil || env.Marker == nil ||
+		*env.Marker != formatVersion || env.Deleted || env.Type != typ {
+		return false
+	}
+	return jsonEqual(env.Data, data)
+}
+
+// jsonEqual compares two JSON documents by value: key order and spacing do not count.
+// Numbers are compared by their text, so 1 and 1.0 count as different (then the
+// caller writes, which is safe).
+func jsonEqual(a, b []byte) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	va, okA := decodeJSON(a)
+	vb, okB := decodeJSON(b)
+	return okA && okB && reflect.DeepEqual(va, vb)
+}
+
+func decodeJSON(b []byte) (interface{}, bool) {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	var v interface{}
+	if err := d.Decode(&v); err != nil || d.More() {
+		return nil, false
+	}
+	return v, true
 }
