@@ -210,11 +210,43 @@ rows in the TA (audit log grows per credit request).
 **D37. The webconsole keeps subscriber data in the TA only (2026-12-10).** All MongoDB reads and writes
 of subscriber data in the webconsole are commented out (`[MONGO REMOVED]`), not deleted (upstream merges,
 easy comparison). Old MongoDB-only subscribers are copied once with `webconsole --migrate-mongo-to-ta`
-(markers prevent a second copy). MongoDB keeps: users (bcrypt hashes), tenants, profiles - the TA cannot
-erase old versions, and these must be erasable; PCF's per-session charging rows (D36); migration markers.
+(markers prevent a second copy). MongoDB keeps: users (bcrypt hashes), tenants, profiles; PCF's per-session charging rows (D36); migration
+markers. *Correction 2026-12-10 (D39 research):* the reason first given here, "the TA cannot erase old
+versions", was wrong. The TA keeps only the current value; for each old version it keeps a SHA-256 hash in
+the audit log (`trust_anchor.proto` `History`), and an overwrite with an empty value erases the value.
+What the TA cannot remove are owners and the hash entries. The decision stands for these reasons: login
+must work while the TA is down (the webconsole connects to it in the background); users, tenants and
+profiles are management data of the webconsole, not subscriber data, so the TA's owner and DID model adds
+nothing for them.
 The integration test harness still seeds MongoDB, only to keep two upstream asserts green.
 
 **D38. Container lab: a new SUPI per run; the TA's volumes are never wiped (2026-12-10).** The TA keeps
 every owner for ever, so re-provisioning a SUPI adds owners. A fresh TA volume per run would avoid that,
 but the TA's MySQL/Trillian volumes belong to the TA's own compose project, which the interop tests and
 the phase 5/6 runs also used (LOG.md); wiping them would lose that history. A new SUPI per run (`nr-ue -i`) costs nothing and keeps old runs auditable.
+
+**D39. UDR's volatile data stays in the TA, in the subscriber's owner (2026-12-10; settles open decision 3
+for UDR).** Volatile = AMF/SMF/SMSF registrations (`contextData.*`), authentication status, and the SQN
+inside the authentication subscription. The lab measured 3 TA writes per successful registration (SQN
+PATCH, authentication-status PUT, amf-3gpp-access PUT). SDM and EE subscriptions are not in the TA: UDR
+keeps them in RAM (`NFs/udr/internal/context/context.go:65`), as upstream.
+Alternative not taken: the UDR/core owner's space. It needs no grant and no per-write check, but (1) the
+SQN and the authentication status must stay with the subscriber's authentication data, so UDR needs write
+access to every subscriber owner anyway; (2) the serving AMF and the PDU sessions are data about the UE, and
+the TA design lets the UE take over its owner and decide who sees its data
+(`trust-anchor/docs/free5gc-ta-tandem-integration.md`, step 3); (3) deletion already walks the subscriber's
+categories. The write volume is the same in both. Out of the TA (RAM or MongoDB in UDR): rejected, state
+lost on restart or MongoDB back in UDR.
+Follow-ups (phase 9): measure the cost of the per-write permission check for cross-owner writes; decide
+then whether the context data gets its own category (for example 0x02 inside the subscriber owner, within
+the admin-linked categories 1-4) so decision functions can treat it apart from K/OPc. Writes of an unchanged value
+are already skipped (`tastore.Put`/`Update`, `tasdk/tastore/store.go:70-95`), so these 3 writes are real changes.
+
+**D40. UDR answers failed writes like failed reads (2026-12-10).** One mapping,
+`database.ProblemFor` → `tasdkdb.Problem`: unknown subscriber 404 USER_NOT_FOUND, missing record 404
+DATA_NOT_FOUND, a patch that cannot be applied 403 MODIFY_NOT_ALLOWED (upstream's answer for every PATCH
+failure, kept where it is right), else 500. It lives in `internal/database` because handlers know only
+the `DbConnector` interface. Why now: the fork no longer follows upstream (upstream code is ours), and
+the lab showed a 403 for a deleted subscriber where a 404 is expected (TS 29.504; general knowledge, the
+spec is not in `specs/`). Alternative not taken: a method on `DbConnector` (every connector, also the
+unused MongoDB one, would need it).

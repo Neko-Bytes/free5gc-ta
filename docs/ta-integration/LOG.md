@@ -441,3 +441,22 @@ Host: Docker without sudo (user in group `docker`), `sctp` and gtp5g 0.9.16 load
 
 Checks after the fixes: webconsole gofmt, `go vet ./...`, `go test -race ./...` ok, golangci-lint (WebUI,
 webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistration (`test.sh`), interop.
+
+## 2026-12-10 — D39 settled; UDR write errors (phase 5 leftover)
+
+- D39: UDR's volatile data stays in the TA, in the subscriber owner. Research: TA keeps current value +
+  SHA-256 per version only (`trust_anchor.proto` History); cross-owner writes go through a per-category
+  check (`src/state/mod.rs` `write`); lab: 3 TA writes per registration; unchanged values are already
+  skipped (`tastore.Put`). D37's reasons corrected (the TA does not keep old values).
+- Lab finding: `PATCH amf-3gpp-access` for a deleted subscriber answered 403 (any error → 403). Survey of
+  all 22 write sites in `internal/sbi/processor`: 7 answered success after a failed write, 6 answered
+  403 for any error, 2 answered 500 for an unknown subscriber, 1 fell through to 201; plus policy sm-data
+  PATCH answered 403 on success. Fixed 17 sites with `database.ProblemFor` (D40); `tasdkdb.ErrBadPatch`.
+- Tests: `write_errors_test.go` (17 handlers × 3 errors, 201/204, sm-data success); mutation check: with
+  the old handler code the tests fail exactly at the fixed sites. `TestProblemForWriteErrors`,
+  `TestJSONPatchExtendBadPatchWritesNothing`, invalid-path test now requires ErrBadPatch.
+- Checks: UDR gofmt, `go vet ./...`, `go test -race ./...` ok; golangci-lint processor/database/pkg:
+  4 findings, all present before the change (committed code linted in a scratch copy): 3 gci caused by the
+  `[MONGO REMOVED]` comments in import blocks, 1 whitespace in an untouched file.
+- Lab with the new UDR (SUPI ...1803): registration, sessions, ping ok; delete → re-registration rejected
+  (UDR 404). The deregistration PATCH did not recur in this run: that path is covered by unit tests only.

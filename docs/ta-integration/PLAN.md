@@ -87,9 +87,10 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 - [x] Run UDR with `trust-anchor-sdk` against the real TA (UDR + NRF, Nudr calls with curl): 11 calls as expected.
       See LOG.md 2026-12-08 "Phase 5 against the real TA"
 - [x] Run with the whole core and a UE registration: done in-process in phase 7; with a real UE in phase 8
-- [ ] Known, not changed (handler code untouched): some handlers log a failed PUT and still answer 204
-      (e.g. `processor/amf3_gpp_access_registration_document.go:50-54`). Fix later in the handlers if needed.
-      Seen on the real TA: PUT authentication-status for an unknown SUPI → 204 (`processor/authentication_status_document.go:27-31`).
+- [x] ~~Handlers log a failed PUT and still answer 204~~ Fixed 2026-12-10: write errors map like reads
+      (`database.ProblemFor`, decisions D40; udr.md "Answers to failed writes"). Lab: a deregistration PATCH
+      for a deleted subscriber had answered 403; now 404 (unit tests; not reproduced in the lab, the AMF
+      did not send it again)
 - [x] ~~Known limit: identity lookup by GPSI does not work~~ Fixed in phase 10: GPSI index (decisions D34)
 - [ ] Known limit: delete + re-create of a SUPI within the UDR phonebook cache TTL (decisions D24)
 
@@ -143,7 +144,7 @@ What used MongoDB, and where it is now (verified in the code, LOG.md 2026-12-10)
 | per-session charging rows (`ratingGroup`, quota) | PCF writes, CHF reads/updates | MongoDB | MongoDB (volatile, D36) |
 | GPSI → SUPI map (`identityData`) | webconsole, UDR identity data | MongoDB | TA index + record (D34) |
 | tenant of a subscriber | webconsole list | MongoDB `amData.tenantId` | TA record (D35) |
-| users, tenants, profiles | webconsole | MongoDB | MongoDB (must be erasable, D37) |
+| users, tenants, profiles | webconsole | MongoDB | MongoDB (login without the TA; management data, D37) |
 
 - [x] 10a. tasdk: GPSI index (`directory/gpsi.go`), `provision` keeps identity record and index in step
       (`Data.GPSI`), `provision.Patch` (merge under the per-SUPI lock), `policydata`, schema `webconsole.tenant`
@@ -220,13 +221,15 @@ TANDEM's `taclient` (`dfki/free5gc-ta/taclient/`) is a working reference for the
 not import it (`notes/tandem.md`).
 - [ ] `taconn.MTLSAuth` (Ed25519 key, DID in certificate, owner from `add_owner`)
 - [ ] Home DIDs in `provision`; cache invalidation via `subscribe_value_updates`; UE takeover test
+- [ ] Measure the per-write permission check of cross-owner writes (UDR → subscriber owner); then decide
+      whether context data gets its own category (decisions D39)
 
 ## Open decisions
 1. ~~Relation to TANDEM's fork `sdr/free5gc-ta`~~ **Settled 2026-12-10 (decisions D28):** `tasdk` stays an
    independent implementation. History: D18 (2026-12-08, no access), LOG.md 2026-12-10. Facts: `notes/tandem.md`.
 2. Final module path (matters only when the `replace` lines go away).
-3. Should volatile context (AMF/SMF registrations, SQN) live in TA? A schema-table choice; settle before phase 9.
-   Settled for charging sessions: they stay in MongoDB (decisions D36). Still open for UDR's context data.
+3. ~~Should volatile context (AMF/SMF registrations, SQN) live in TA?~~ **Settled 2026-12-10:** charging
+   sessions stay in MongoDB (D36); UDR's volatile data stays in the TA, in the subscriber's owner (D39).
 
 ## To remember (not planned yet, needs research)
 - Container lab: now phase 8. Still unplanned from that note: a provisioning CLI for seeding without the

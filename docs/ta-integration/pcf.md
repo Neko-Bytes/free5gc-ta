@@ -24,9 +24,9 @@ The shape of the documents comes from `tasdk/policydata`, shared with the webcon
 | Deleted by | webconsole | PCF, when the session ends |
 | Stored in | **TA** (`chargingDatas_<plmn>`) | **MongoDB** `policyData.ues.chargingData` (unchanged) |
 
-Why the per-session copy stays in MongoDB: the TA keeps every write for ever (no delete, full history:
-`trust_anchor.proto` has no delete RPC; `src/state/mod.rs` chains each write to the previous one). A
-quota counter written per credit request would grow the audit log without end. This is open decision 3
+Why the per-session copy stays in MongoDB: every TA write adds a permanent entry to the audit log (a
+SHA-256 hash of the value, chained to the previous version: `src/state/mod.rs`; `trust_anchor.proto` has no
+delete RPC). A quota counter written per credit request would grow the audit log without end. This is open decision 3
 ("volatile context"), settled for charging by D36.
 
 So **CHF is unchanged**: it only ever read the per-session copies (`NFs/chf/pkg/abmf/abmf.go:132`,

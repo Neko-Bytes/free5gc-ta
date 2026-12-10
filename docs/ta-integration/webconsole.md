@@ -86,8 +86,8 @@ until the TA is connected, every subscriber request answers **503**. Log lines: 
 ## What MongoDB still holds
 
 - The webconsole's own data: logins (`userData`, with bcrypt password hashes), tenants (`tenantData`),
-  profiles (`profileData`). Not in the TA on purpose: the TA keeps every old version for ever, and a
-  deleted user or an old password hash must be erasable (decisions D37).
+  profiles (`profileData`). Not in the TA on purpose: login must work while the TA is down, and these are
+  management data of the webconsole, not subscriber data (decisions D37, corrected reasons).
 - PCF's per-session copies of charging data (`policyData.ues.chargingData` rows with a `ratingGroup`),
   which CHF reads and updates on every credit request; the charging record page reads them
   (`GetChargingRecord`). See [pcf.md](pcf.md).
