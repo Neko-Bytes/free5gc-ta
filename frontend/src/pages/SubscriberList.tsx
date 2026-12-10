@@ -1,6 +1,5 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { config } from "../constants/config";
 
 import axios from "../axios";
 import { Subscriber } from "../api/api";
@@ -10,7 +9,9 @@ import {
   Alert,
   Box,
   Button,
+  CircularProgress,
   Grid,
+  LinearProgress,
   Snackbar,
   Stack,
   Table,
@@ -18,12 +19,18 @@ import {
   TableCell,
   TableHead,
   TableRow,
-  TablePagination,
   TextField,
+  Typography,
   Checkbox,
 } from "@mui/material";
 import { ReportProblemRounded } from "@mui/icons-material";
-import { MultipleDeleteSubscriberData, formatMultipleDeleteSubscriberToJson } from "../lib/jsonFormating";
+import {
+  MultipleDeleteSubscriberData,
+  formatMultipleDeleteSubscriberToJson,
+} from "../lib/jsonFormating";
+
+const BULK_DELETE_WARN_THRESHOLD = 100;
+const BULK_DELETE_BATCH_SIZE = 500;
 
 interface Props {
   refresh: boolean;
@@ -33,167 +40,163 @@ interface Props {
 function SubscriberList(props: Props) {
   const navigation = useNavigate();
   const [data, setData] = useState<Subscriber[]>([]);
-  const [limit, setLimit] = useState(50);
-  const [page, setPage] = useState(0);
+  const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState<string>("");
   const [isLoadError, setIsLoadError] = useState(false);
   const [isDeleteError, setIsDeleteError] = useState(false);
   const [selected, setSelected] = useState<MultipleDeleteSubscriberData[]>([]);
+  const [deleteProgress, setDeleteProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
 
   useEffect(() => {
-    console.log("get subscribers");
+    setIsLoading(true);
     axios
       .get("/api/subscriber")
-      .then((res) => {
-        setData(res.data);
-      })
-      .catch((e) => {
-        setIsLoadError(true);
-      });
-  }, [props.refresh, limit, page]);
+      .then((res) => setData(res.data))
+      .catch(() => setIsLoadError(true))
+      .finally(() => setIsLoading(false));
+  }, [props.refresh]);
+
+  const filteredData = useMemo(
+    () =>
+      data.filter(
+        (s) =>
+          s.ueId?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+          s.plmnID?.toLowerCase().includes(searchTerm.toLowerCase())
+      ),
+    [data, searchTerm]
+  );
+
+  useEffect(() => {
+    setSelected([]);
+  }, [searchTerm]);
+
+  const handleRowClick = useCallback((item: MultipleDeleteSubscriberData) => {
+    setSelected((prev) => {
+      const idx = prev.findIndex(
+        (s) => s.ueId === item.ueId && s.plmnID === item.plmnID
+      );
+      if (idx === -1) return [...prev, item];
+      return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
+    });
+  }, []);
+
+  const handleSelectAllClick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setSelected(
+      e.target.checked
+        ? filteredData.map((r) => ({ ueId: r.ueId!, plmnID: r.plmnID! }))
+        : []
+    );
+  };
+
+  const handleSearch = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setSearchTerm(e.target.value);
+  };
+
+  const isSelected = (item: MultipleDeleteSubscriberData) =>
+    selected.some((s) => s.ueId === item.ueId && s.plmnID === item.plmnID);
+
+  const onDelete = useCallback(
+    (id: string, plmn: string) => {
+      if (!window.confirm("Delete subscriber?")) return;
+      axios
+        .delete("/api/subscriber/" + id + "/" + plmn)
+        .then(() => props.setRefresh(!props.refresh))
+        .catch((err) => {
+          setIsDeleteError(true);
+          console.error(err.response?.data?.message);
+        });
+    },
+    [props]
+  );
+
+  const onModify = useCallback(
+    (s: Subscriber) => navigation("/subscriber/" + s.ueId + "/" + s.plmnID),
+    [navigation]
+  );
+
+  const onEdit = useCallback(
+    (s: Subscriber) =>
+      navigation("/subscriber/create/" + s.ueId + "/" + s.plmnID),
+    [navigation]
+  );
+
+  const onDeleteSelected = async () => {
+    const count = selected.length;
+    if (count === 0) return;
+
+    const preview = selected
+      .slice(0, 5)
+      .map((i) => `  • ${i.ueId} (PLMN: ${i.plmnID})`)
+      .join("\n");
+    const more = count > 5 ? `\n  ...and ${count - 5} more` : "";
+
+    const firstMsg =
+      count >= BULK_DELETE_WARN_THRESHOLD
+        ? `WARNING: You are about to delete ${count} subscribers.\n\nPreview:\n${preview}${more}\n\nClick OK to continue.`
+        : `Delete ${count} subscriber(s)?\n\nPreview:\n${preview}${more}`;
+
+    if (!window.confirm(firstMsg)) return;
+
+    if (
+      count >= BULK_DELETE_WARN_THRESHOLD &&
+      !window.confirm(
+        `Final confirmation: permanently delete ${count} subscribers?\n\nThis cannot be undone.`
+      )
+    )
+      return;
+
+    const items = formatMultipleDeleteSubscriberToJson(selected);
+    console.log(`[BulkDelete] Starting: ${items.length} subscribers, batch size ${BULK_DELETE_BATCH_SIZE}`);
+
+    setDeleteProgress({ current: 0, total: items.length });
+    let completed = 0;
+    let anyError = false;
+
+    for (let start = 0; start < items.length; start += BULK_DELETE_BATCH_SIZE) {
+      const batch = items.slice(start, start + BULK_DELETE_BATCH_SIZE);
+      try {
+        await axios.delete("/api/subscriber", { data: batch });
+        console.log(`[BulkDelete] Batch ${start}–${start + batch.length - 1}: OK`);
+      } catch (err: any) {
+        anyError = true;
+        console.error(
+          `[BulkDelete] Batch ${start}–${start + batch.length - 1} failed:`,
+          err.response?.status,
+          err.response?.data ?? err.message
+        );
+      }
+      completed += batch.length;
+      setDeleteProgress({ current: completed, total: items.length });
+    }
+
+    setDeleteProgress(null);
+
+    if (anyError) {
+      setIsDeleteError(true);
+    }
+    props.setRefresh(!props.refresh);
+    setSelected([]);
+  };
 
   if (isLoadError) {
     return (
-      <Stack sx={{ mx: "auto", py: "2rem" }} spacing={2} alignItems={"center"}>
+      <Stack sx={{ mx: "auto", py: "2rem" }} spacing={2} alignItems="center">
         <ReportProblemRounded sx={{ fontSize: "3rem" }} />
         <Box fontWeight={700}>Something went wrong</Box>
       </Stack>
     );
   }
 
-  const handlePageChange = (
-    _event: React.MouseEvent<HTMLButtonElement> | null,
-    newPage?: number,
-  ) => {
-    if (newPage !== null) {
-      setPage(newPage!);
-    }
-  };
-
-  const handleLimitChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setLimit(Number(event.target.value));
-  };
-
-  const count = () => {
-    return 0;
-  };
-
-  const pager = () => {
-    if (config.enablePagination) {
-      return (
-        <TablePagination
-          component="div"
-          count={count()}
-          onPageChange={handlePageChange}
-          onRowsPerPageChange={handleLimitChange}
-          page={page}
-          rowsPerPage={limit}
-          rowsPerPageOptions={[50, 100, 200]}
-        />
-      );
-    } else {
-      return <br />;
-    }
-  };
-
-  const onDelete = (id: string, plmn: string) => {
-    const result = window.confirm("Delete subscriber?");
-    if (!result) {
-      return;
-    }
-    axios
-      .delete("/api/subscriber/" + id + "/" + plmn)
-      .then((res) => {
-        props.setRefresh(!props.refresh);
-      })
-      .catch((err) => {
-        setIsDeleteError(true);
-        console.error(err.response.data.message);
-      });
-  };
-
-  const onCreate = () => {
-    navigation("/subscriber/create");
-  };
-
-  const handleModify = (subscriber: Subscriber) => {
-    navigation("/subscriber/" + subscriber.ueId + "/" + subscriber.plmnID);
-  };
-
-  const handleEdit = (subscriber: Subscriber) => {
-    navigation("/subscriber/create/" + subscriber.ueId + "/" + subscriber.plmnID);
-  };
-
-  const filteredData = data.filter((subscriber) =>
-    subscriber.ueId?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    subscriber.plmnID?.toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
-  const handleSearch = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setSearchTerm(event.target.value);
-  };
-
-  const handleSelectAllClick = (event: React.ChangeEvent<HTMLInputElement>) => {
-    if (event.target.checked) {
-      const newSelected = filteredData.map(row => ({
-        ueId: row.ueId!,
-        plmnID: row.plmnID!
-      }));
-      setSelected(newSelected);
-      return;
-    }
-    setSelected([]);
-  };
-
-  const handleClick = (item: MultipleDeleteSubscriberData) => {
-    const selectedIndex = selected.findIndex(
-      s => s.ueId === item.ueId && s.plmnID === item.plmnID
+  if (isLoading) {
+    return (
+      <Stack sx={{ mx: "auto", py: "4rem" }} alignItems="center">
+        <CircularProgress />
+      </Stack>
     );
-    let newSelected: MultipleDeleteSubscriberData[] = [];
-
-    if (selectedIndex === -1) {
-      newSelected = newSelected.concat(selected, item);
-    } else if (selectedIndex === 0) {
-      newSelected = newSelected.concat(selected.slice(1));
-    } else if (selectedIndex === selected.length - 1) {
-      newSelected = newSelected.concat(selected.slice(0, -1));
-    } else if (selectedIndex > 0) {
-      newSelected = newSelected.concat(
-        selected.slice(0, selectedIndex),
-        selected.slice(selectedIndex + 1),
-      );
-    }
-
-    setSelected(newSelected);
-  };
-
-  const isSelected = (item: MultipleDeleteSubscriberData) => 
-    selected.some(s => s.ueId === item.ueId && s.plmnID === item.plmnID);
-
-  const onDeleteSelected = () => {
-    const selectedItems = selected.map(item => 
-      `PLMN: ${item.plmnID}\tUE ID: ${item.ueId}`
-    );
-
-    const confirmMessage = `Are you sure you want to delete the following subscribers?\n\n${selectedItems.join('\n')}`;
-    
-    const result = window.confirm(confirmMessage);
-    if (!result) {
-      return;
-    }
-
-    const data = formatMultipleDeleteSubscriberToJson(selected);
-
-    axios.delete("/api/subscriber", { data })
-      .then(() => {
-        props.setRefresh(!props.refresh);
-        setSelected([]);
-      })
-      .catch((err) => {
-        setIsDeleteError(true);
-        console.log(err.response.data.message);
-      });
-  };
+  }
 
   if (data == null || data.length === 0) {
     return (
@@ -201,40 +204,61 @@ function SubscriberList(props: Props) {
         <br />
         <div>
           No Subscription
-          <br />
-          <br />
+          <br /><br />
           <Grid item xs={12}>
-            <Button color="primary" variant="contained" onClick={() => onCreate()} sx={{ m: 1 }}>
+            <Button
+              color="primary"
+              variant="contained"
+              onClick={() => navigation("/subscriber/create")}
+              sx={{ m: 1 }}
+            >
               CREATE
             </Button>
           </Grid>
         </div>
       </>
-    )
+    );
   }
 
   return (
     <>
       <br />
       <TextField
-        label="Search Subscriber"
+        label={`Search Subscriber (${filteredData.length} / ${data.length})`}
         variant="outlined"
         value={searchTerm}
         onChange={handleSearch}
         fullWidth
         margin="normal"
       />
-      {selected.length > 0 && (
-        <Box sx={{ mb: 2 }}>
+
+      {(selected.length > 0 || deleteProgress !== null) && (
+        <Box sx={{ mb: 1 }}>
           <Button
             color="error"
             variant="contained"
             onClick={onDeleteSelected}
+            disabled={deleteProgress !== null}
           >
-            Delete Selected ({selected.length})
+            {deleteProgress !== null
+              ? `Deleting… ${deleteProgress.current} / ${deleteProgress.total}`
+              : `Delete Selected (${selected.length})`}
           </Button>
+          {deleteProgress !== null && (
+            <Box sx={{ mt: 1 }}>
+              <LinearProgress
+                variant="determinate"
+                color="error"
+                value={Math.round((deleteProgress.current / deleteProgress.total) * 100)}
+              />
+              <Typography variant="caption" color="text.secondary">
+                {Math.round((deleteProgress.current / deleteProgress.total) * 100)}% complete
+              </Typography>
+            </Box>
+          )}
         </Box>
       )}
+
       <Table>
         <TableHead>
           <TableRow>
@@ -257,20 +281,18 @@ function SubscriberList(props: Props) {
           {filteredData.map((row, index) => {
             const item = { ueId: row.ueId!, plmnID: row.plmnID! };
             const isItemSelected = isSelected(item);
+
             return (
-              <TableRow 
+              <TableRow
                 key={index}
                 hover
-                onClick={() => handleClick(item)}
+                onClick={() => handleRowClick(item)}
                 role="checkbox"
                 aria-checked={isItemSelected}
                 selected={isItemSelected}
               >
                 <TableCell padding="checkbox">
-                  <Checkbox
-                    color="primary"
-                    checked={isItemSelected}
-                  />
+                  <Checkbox color="primary" checked={isItemSelected} />
                 </TableCell>
                 <TableCell>{row.plmnID}</TableCell>
                 <TableCell>{row.ueId}</TableCell>
@@ -278,18 +300,35 @@ function SubscriberList(props: Props) {
                   <Button
                     color="primary"
                     variant="contained"
-                    onClick={() => onDelete(row.ueId!, row.plmnID!)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDelete(row.ueId!, row.plmnID!);
+                    }}
                   >
                     DELETE
                   </Button>
                 </TableCell>
                 <TableCell>
-                  <Button color="primary" variant="contained" onClick={() => handleModify(row)}>
+                  <Button
+                    color="primary"
+                    variant="contained"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onModify(row);
+                    }}
+                  >
                     VIEW
                   </Button>
                 </TableCell>
                 <TableCell>
-                  <Button color="primary" variant="contained" onClick={() => handleEdit(row)}>
+                  <Button
+                    color="primary"
+                    variant="contained"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onEdit(row);
+                    }}
+                  >
                     EDIT
                   </Button>
                 </TableCell>
@@ -298,9 +337,14 @@ function SubscriberList(props: Props) {
           })}
         </TableBody>
       </Table>
-      {pager()}
-      <Grid item xs={12}>
-        <Button color="primary" variant="contained" onClick={() => onCreate()} sx={{ m: 1 }}>
+
+      <Grid item xs={12} sx={{ mt: 1 }}>
+        <Button
+          color="primary"
+          variant="contained"
+          onClick={() => navigation("/subscriber/create")}
+          sx={{ m: 1 }}
+        >
           CREATE
         </Button>
       </Grid>
@@ -320,10 +364,16 @@ function SubscriberList(props: Props) {
 function WithDashboard(Component: React.ComponentType<any>) {
   return function (props: any) {
     const [refresh, setRefresh] = useState<boolean>(false);
-
     return (
-      <Dashboard title="SUBSCRIBER" refreshAction={() => setRefresh(!refresh)}>
-        <Component {...props} refresh={refresh} setRefresh={(v: boolean) => setRefresh(v)} />
+      <Dashboard
+        title="SUBSCRIBER"
+        refreshAction={() => setRefresh(!refresh)}
+      >
+        <Component
+          {...props}
+          refresh={refresh}
+          setRefresh={(v: boolean) => setRefresh(v)}
+        />
       </Dashboard>
     );
   };
