@@ -91,6 +91,7 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
       (e.g. `processor/amf3_gpp_access_registration_document.go:50-54`). Fix later in the handlers if needed.
       Seen on the real TA: PUT authentication-status for an unknown SUPI → 204 (`processor/authentication_status_document.go:27-31`).
 - [ ] Known limit: identity lookup by GPSI does not work (the phonebook is keyed by SUPI)
+- [ ] Known limit: delete + re-create of a SUPI within the UDR phonebook cache TTL (decisions D24)
 
 ### Phase 6: webconsole on tasdk (`provision`)
 - [x] `tasdk/provision` + schema items and webconsole collections (step 6a). Create: owner → data →
@@ -106,10 +107,12 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 - [x] Delete old `ta/`, `ta-pb/`, `tadb/` in UDR and webconsole (webconsole: phase 6; UDR: phase 7)
 - [x] `dbConnectorType: trust-anchor` now selects the tasdk connector; `trust-anchor-sdk` stays as an
       alias (decisions D21). Smoke test with the unchanged `config/udrcfg.yaml` against the real TA
-- [x] Integration tests seed subscribers through `provision` (`test/trustanchor.go`, called from
-      `InsertUeToMongoDB` / `DelUeFromMongoDB`; unit test `TestUeTaData`); UDR in the tests uses
-      `trust-anchor`. `test/go.mod`: `openapi v1.2.4` instead of upstream's pseudo-version, marked
-      `[TA FORK]` (the test module did not compile with the v1.4.x NFs). See LOG.md 2026-12-10.
+- [x] Integration tests seed subscribers through the webconsole's code path (`WebUI.TaSaveSubscriber`
+      → `provision`), from `InsertUeToMongoDB` / `DelUeFromMongoDB` (`test/trustanchor.go`, unit test
+      `TestUeTaData`); UDR in the tests uses `trust-anchor`. `test/` is otherwise upstream v4.2.3 (decisions D22)
+- [x] Submodule pointers = release v4.2.3 again; UDR fork merged with upstream v1.4.4, webconsole fork
+      with v1.4.5 (decisions D23). Fixed the test build (`openapi`) and the NF config validation errors
+- [ ] Rebuild `bin/` (`make all`): the binaries are from the old NF versions
 - [ ] Tests that do not call `InsertUeToMongoDB` (`non3gpp_test.go`, `tngf_test.go`): not checked
 - [ ] `./test.sh TestRegistration` passes with UDR on TA (needs the Docker TA and MongoDB:
       PCF and CHF read flow rules, QoS flows and charging data from MongoDB directly)

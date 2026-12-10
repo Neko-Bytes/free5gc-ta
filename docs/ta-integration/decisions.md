@@ -83,3 +83,26 @@ UDR is different (D11): without the TA it cannot answer anything, so it waits be
 Why: with the first connector gone, two names for "TA" would only confuse. Using the old name
 means existing config files (and `config/udrcfg.yaml`) keep working unchanged. The alias keeps
 configs from phases 5-6 working. Not done: reject `trust-anchor-sdk`.
+
+**D22. The integration tests provision subscribers through the webconsole's code path.**
+`test/trustanchor.go` builds a `WebUI.SubsData` and calls `WebUI.TaSaveSubscriber`. Why: one place
+defines how a subscriber looks in the TA (collections, smData item IDs, DNN escaping); the e2e test then
+checks the data production writes. Not done: a second copy of that mapping in `test/`.
+MongoDB seeding stays: PCF and CHF read flow rules, QoS flows and charging data from MongoDB directly.
+
+**D23. Submodule pointers follow the parent's upstream release; our forks merge the matching upstream tag.**
+Why: upstream's `test/` and `config/` are written for the NF versions of the same release. Mixing
+releases broke the test build and NF config validation (LOG.md 2026-12-10). When upstream moves: merge
+the release into the parent, check out every submodule at the release pointer, merge the release tag
+into `NFs/udr` and `webconsole`, then commit. Check with
+`git ls-tree -r <release> | awk '$2=="commit"'` against `git submodule status`.
+Not done: patch upstream's tests or configs to fit older NFs.
+
+**D24. Known limit: the UDR phonebook cache after delete + re-create (until phase 8).**
+If the webconsole deletes a SUPI and creates it again (new owner) while the UDR still caches the old
+owner (up to `phonebookCacheTtl`, default 30 s): reads give 404 DATA_NOT_FOUND (tombstones), PATCH (e.g.
+SQN) fails (the upstream handler answers 500 MODIFY_NOT_ALLOWED,
+`processor/authentication_data_document.go:31-36`), and PUT writes into the old, dead owner (lost). A plain delete only gives 404s.
+Why accepted: operator action, bounded by the TTL; the real fix is push invalidation
+(`subscribe_value_updates`, phase 8). Not done: a retry-on-404 or uncached writes: they cost a TA
+read per request and still miss PUTs and empty lists. Lower the TTL if this matters before phase 8.

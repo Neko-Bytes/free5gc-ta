@@ -18,10 +18,7 @@ require (
 	github.com/free5gc/ngap v1.1.3
 	github.com/free5gc/nrf v0.0.0
 	github.com/free5gc/nssf v0.0.0
-	// [TA FORK] upstream (07a18e0) pins v1.2.5-0.20260527003827-02dc71b4d94f, which the v1.4.x
-	// NF submodules do not build with (AnN2ApId int32 -> *int32, amf internal/gmm/handler.go:1221).
-	// v1.2.4 is the version all v1.4.x NFs use. Go back to upstream's line when the NFs move up.
-	github.com/free5gc/openapi v1.2.4
+	github.com/free5gc/openapi v1.2.5-0.20260527003827-02dc71b4d94f
 	github.com/free5gc/pcf v0.0.0
 	github.com/free5gc/sctp v1.1.2
 	github.com/free5gc/smf v1.4.3

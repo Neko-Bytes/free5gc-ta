@@ -242,3 +242,34 @@ webconsole with an unchanged copy of `config/webuicfg.yaml`. Login `admin`/`free
   stay in go.sum until `go mod tidy` can run with network.
 - In the repo now: `go build ./...` OK, `go vet ./...` only the 3 old warnings, `TestUeTaData -race` pass.
 - Step 4 (`./test.sh TestRegistration`) not run: needs the Docker TA (port 9000 not listening) and sudo.
+
+## 2026-12-10 — Phase 7, step 4: first `./test.sh TestRegistration` run; root cause fixed
+
+- Log (user's run, scratchpad): the test binary panicked in `init()` before any NF started. UDR never
+  reached `[tasdk] connecting`; its config validated. AMF, SMF, PCF and NEF configs failed validation
+  (`namf-callback`, `nsmf-callback`, `npcf-callback`, `nnef-callback`); NEF then panicked on its nil
+  config (`NFs/nef/pkg/factory/config.go:394`). UPF: `open Gtp5g: ... operation not supported`.
+- **Root cause:** fork commit `f3aae58` (2026-07-10, "Commiting upstream/main changes") took the
+  v4.2.3 files but recorded 11 submodule pointers of the previous release (AMF v1.4.4 instead of v1.4.5,
+  and ausf, chf, n3iwf, nef, nrf, pcf, smf, udm, upf, webconsole). Typical when the submodule checkouts
+  are not updated before committing a merge. `test/`, `config/` = v4.2.3; NFs = older → the `openapi`
+  mismatch (step 3) and the callback names both came from this.
+- First attempt (not kept): `openapi v1.2.4` pin and callback names removed in `test/` with `[TA FORK]`
+  comments. Reverted: they hid the cause and made `test/` differ from upstream.
+- Fix:
+  - 10 unmodified NFs checked out at their v4.2.3 pointers (all clean, objects present locally).
+  - `NFs/udr`: merged upstream `v1.4.4` (5 commits: concurrent-map-write crash fix, OAuth token on SDM
+    callbacks). No conflicts. UDR gofmt, vet, `go test -race ./...` green. Commit `1a698a7`.
+  - `webconsole`: merged upstream `v1.4.5` (27 commits, mostly frontend and deps). Conflict in `go.mod`
+    resolved to the higher version of each line (mongo-driver v1.17.7, x/crypto v0.50.0); `go mod tidy`
+    offline. Backend vet, `go test -race` green. Commit `c19e51f`. Frontend not built.
+  - `test/go.mod`: upstream's `openapi` line back. In v4.2.3 only AMF uses that version; upstream UDR
+    v1.4.4 uses v1.2.4 like ours.
+- Check: a temporary test that calls all 11 `*Config()` builders of `test/nfs_setup.go`: all valid with
+  upstream's unchanged config. Test module builds; vet only the 3 old warnings.
+- Test seed now uses the webconsole's own code path (decisions D22). My earlier reason for not doing so
+  was wrong: `WebAuthSubToModels` keeps `AuthenticationMethod` (`webconsole/backend/WebUI/utils.go:30`);
+  the hardcoded 5G-AKA is in the test's Mongo helper (`test/mongodb.go:44`). `TestUeTaData` now
+  compares the stored auth record field by field. Green with `-race`.
+- Environment, for the user: gtp5g 0.9.16 is built for kernels 6.8.0-117 and -124 only; running kernel
+  is 6.8.0-155. Rebuild from `~/gtp5g`.
