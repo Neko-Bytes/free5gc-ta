@@ -4,7 +4,7 @@ UDR has three database modes, chosen by `dbConnectorType` in `config/udrcfg.yaml
 
 | Value | Code | Status |
 |---|---|---|
-| `mongodb` | `internal/database/mongodb` | upstream code; Mongo connect is commented out in this fork |
+| `mongodb` | `internal/database/mongodb` | **refused at startup** (decisions D32): the Mongo connect is commented out; the connector code stays because upstream has it |
 | `trust-anchor` | `internal/database/tasdkdb` + `tasdk` | **the active setting** |
 | `trust-anchor-sdk` | same as `trust-anchor` | alias: the name used in phases 5-6 |
 
@@ -33,7 +33,7 @@ MongoDB filter. Both `mongodb.MongoDbConnector` and `tasdkdb.Connector` implemen
 
 Rules:
 - UDR **never creates** a TA owner. A request for an unknown subscriber gets 404 `USER_NOT_FOUND`.
-- A TA failure is a 500, never a 404.
+- A TA failure is a 500, never a 404. Neither the answer nor the log contains the SUPI.
 - `GetManyFromDB` for an unknown subscriber returns an empty list (as MongoDB did).
 - No TA write when the data does not change (`tastore`): the audit log keeps every write.
 - `filter.go` understands only the filter shapes UDR uses (`=`, `a.b`, `$exists`, `$in`, `$and`, `$or`).
@@ -61,7 +61,9 @@ trustAnchor:
   callTimeout: 2s           # optional, default 2s
   phonebookCacheTtl: 30s    # optional, default 30s; negative = no cache
 ```
-A missing `addr` stops UDR at startup with a clear message. Tests: `pkg/factory/config_test.go`.
+A missing `addr` stops UDR at startup with a clear message. So does a duration without a unit:
+YAML reads `callTimeout: 2` as 2 ns, so positive values below 1 ms are refused. A wrong `ownerId`
+also stops the start (the TA refuses it; `tasdk/taconn`). Tests: `pkg/factory/config_test.go`.
 
 ## Other changes
 

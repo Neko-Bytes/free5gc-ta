@@ -11,7 +11,7 @@ configuration:
     tls: # the local path of TLS key
       pem: cert/udr.pem # UDR TLS Certificate
       key: cert/udr.key # UDR TLS Private key
-  dbConnectorType: trust-anchor # mongodb or trust-anchor (see docs/ta-integration/)
+  dbConnectorType: trust-anchor # trust-anchor only; mongodb is refused (docs/ta-integration/udr.md)
   mongodb:
     name: free5gc # Database name in MongoDB
     url: mongodb://localhost:27017 # URL of MongoDB

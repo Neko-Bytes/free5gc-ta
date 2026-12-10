@@ -25,6 +25,10 @@ Read the packages from the bottom up, in this order.
   - A missing key is not an error: `Read` returns empty bytes.
   - `Dial` checks at startup that the owner exists (`get_map`), so a wrong config fails early.
   - `DialWithRetry` does not retry `ErrUnauthenticated` or `ErrInvalidConfig`: waiting cannot fix them.
+  - The owner check at startup (`establish`, a `GetMap`) retries only `ErrUnavailable`. Any other answer
+    means the TA refused the owner and becomes `ErrUnauthenticated`. Why: the real TA answers an
+    unknown caller with INTERNAL (`trust-anchor/src/api/rpc.rs`, `get_map`), and a wrong
+    admin-owner-id must stop the start, not retry for ever. The fake TA in `conn_test.go` answers the same way.
   - A `Conn` never changes after `Dial`, so it needs no lock.
 - **Tests:** `conn_test.go` runs a fake TA server in memory (`bufconn`); `errors_test.go`.
 
@@ -39,7 +43,7 @@ Read the packages from the bottom up, in this order.
   - `ErrNotFound` for: empty bytes, the old tombstones `""` and `null`, and the new tombstone.
   - Values without the envelope (written by the old code) are returned unchanged.
   - Errors from the TA are passed on, never turned into `ErrNotFound`.
-  - `Update` holds a lock for that one key during read-modify-write. Limit: only inside one process.
+  - `Update` holds a lock for that one key during read-modify-write (`internal/keylock`). Limit: only inside one process.
   - Nothing is written when nothing changes (every TA write stays in the audit log forever):
     `Delete` of a missing record; `Put`/`Update` with data JSON-equal to the stored record of the same
     type (key order does not count). Legacy values are still rewritten once, as an envelope.
@@ -73,7 +77,12 @@ Read the packages from the bottom up, in this order.
   - UDR only calls `Lookup`. Creating and removing subscribers is the webconsole's job.
   - Cache in RAM for 30 s (configurable). Why a limit: the webconsole runs in another process and
     may re-create a subscriber with a new owner.
-- **Tests:** `directory_test.go` (cache expiry with a fake clock, legacy values, parallel lookups).
+  - `Remove` deletes first and forgets the cache entry after. A `Lookup` that was reading from the TA
+    during a `Forget` does not cache its answer (counter `gen`), so a removed entry cannot come back.
+  - Error texts never contain the SUPI: the phonebook key `ue-map/<SUPI>` that tastore and taconn
+    print is replaced with `<supi>` (`redact`); `errors.Is` still works.
+- **Tests:** `directory_test.go` (cache expiry with a fake clock, legacy values, parallel lookups,
+  Remove during a Lookup, no SUPI in errors).
 
 ## provision — add, replace, delete whole subscribers
 
@@ -86,13 +95,18 @@ Read the packages from the bottom up, in this order.
   - `Data` = `Records` (one value each) + `Sets` (all items of a list, e.g. all slices).
 - **Important rules:**
   - Order: Create = owner → data → phonebook **last**. Delete = data → phonebook **last**.
-  - All input is checked **before** `AddOwner` (an owner can never be deleted again).
+  - All input is checked **before** `AddOwner` (an owner can never be deleted again), the SUPI too
+    (not empty, no surrounding spaces, at most 256 bytes).
+  - `Create`, `Put` and `Delete` of the same SUPI take turns (`internal/keylock`). Without that, two
+    creates at the same time each added an owner, and the loser's owner kept the keys for ever.
+    Limit: one process only (one webconsole).
+  - Error texts carry the owner ID, never the SUPI.
   - After `AddOwner`, writes refused with `ErrDenied` are retried up to 5 s (admin link not ready).
   - `Put` with an `ItemSet` deletes the other items of that list (a removed slice disappears).
     Records that `Put` does not name stay (e.g. what the UDR wrote at runtime).
   - Only subscriber data: core data (shared data, application data) is refused.
 - **Tests:** `provision_test.go` (write order, duplicate, admin-link wait, bad data, item replace,
-  delete order).
+  delete order, 20 parallel creates/puts of one SUPI add one owner, invalid SUPI, no SUPI in errors).
 
 ## interop — tests against a real TA
 

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/directory"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/internal/keylock"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/schema"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/tastore"
@@ -91,6 +92,11 @@ type Provisioner struct {
 	dir        *directory.Directory
 	linkWait   time.Duration
 	retryEvery time.Duration
+	// bySUPI serializes Create, Put and Delete of the same subscriber in this process.
+	// Without it, two creates of one SUPI both add an owner and write the keys, and the
+	// loser's owner stays in the TA for ever (owners cannot be deleted). Different
+	// processes (two webconsoles) are not covered: see the keylock package.
+	bySUPI keylock.Locks[string]
 }
 
 // New returns a Provisioner. dir must use the same store.
@@ -139,28 +145,39 @@ func (p *Provisioner) List(ctx context.Context) ([]Subscriber, error) {
 // Create adds a new subscriber with its data. The error wraps ErrExists if the
 // subscriber is in the phonebook already, and ErrBadData if d is invalid.
 func (p *Provisioner) Create(ctx context.Context, supi string, d Data) (Subscriber, error) {
+	unlock := p.bySUPI.Lock(supi)
+	defer unlock()
+	return p.create(ctx, supi, d)
+}
+
+// create is Create without the lock; the caller holds p.bySUPI for supi.
+func (p *Provisioner) create(ctx context.Context, supi string, d Data) (Subscriber, error) {
+	// Before AddOwner: a SUPI the phonebook refuses would leave a permanent, unused owner.
+	if err := checkSUPI(supi); err != nil {
+		return Subscriber{}, fmt.Errorf("provision create: %w", err)
+	}
 	plan, err := makePlan(d)
 	if err != nil {
-		return Subscriber{}, fmt.Errorf("provision create %s: %w", supi, err)
+		return Subscriber{}, fmt.Errorf("provision create: %w", err)
 	}
 	// Check first, so that a duplicate does not cost a new (permanent) owner.
 	switch _, err := p.dir.Lookup(ctx, supi); {
 	case err == nil:
-		return Subscriber{}, fmt.Errorf("provision create %s: %w", supi, ErrExists)
+		return Subscriber{}, fmt.Errorf("provision create: %w", ErrExists)
 	case !errors.Is(err, ErrNotFound):
-		return Subscriber{}, fmt.Errorf("provision create %s: %w", supi, err)
+		return Subscriber{}, fmt.Errorf("provision create: %w", err)
 	}
 
 	owner, err := p.owners.AddOwner(ctx)
 	if err != nil {
-		return Subscriber{}, fmt.Errorf("provision create %s: add owner: %w", supi, err)
+		return Subscriber{}, fmt.Errorf("provision create: add owner: %w", err)
 	}
 	if err := p.apply(ctx, owner, plan, time.Now().Add(p.linkWait)); err != nil {
-		return Subscriber{}, fmt.Errorf("provision create %s (owner %d, not registered): %w", supi, owner, err)
+		return Subscriber{}, fmt.Errorf("provision create (owner %d, not registered): %w", owner, err)
 	}
 	// Last step: from now on the UDR can find the subscriber.
 	if err := p.dir.Register(ctx, supi, directory.Entry{OwnerID: owner}); err != nil {
-		return Subscriber{}, fmt.Errorf("provision create %s (owner %d): %w", supi, owner, err)
+		return Subscriber{}, fmt.Errorf("provision create (owner %d): %w", owner, err)
 	}
 	return Subscriber{SUPI: supi, Owner: owner, p: p}, nil
 }
@@ -169,22 +186,24 @@ func (p *Provisioner) Create(ctx context.Context, supi string, d Data) (Subscrib
 // Records not named in d stay as they are (e.g. data the UDR wrote at runtime).
 // If the subscriber does not exist yet, Put creates it (created = true).
 func (p *Provisioner) Put(ctx context.Context, supi string, d Data) (created bool, err error) {
+	unlock := p.bySUPI.Lock(supi)
+	defer unlock()
 	plan, err := makePlan(d)
 	if err != nil {
-		return false, fmt.Errorf("provision put %s: %w", supi, err)
+		return false, fmt.Errorf("provision put: %w", err)
 	}
 	s, err := p.Lookup(ctx, supi)
 	if errors.Is(err, ErrNotFound) {
-		if _, err := p.Create(ctx, supi, d); err != nil {
+		if _, err := p.create(ctx, supi, d); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("provision put %s: %w", supi, err)
+		return false, fmt.Errorf("provision put: %w", err)
 	}
 	if err := p.apply(ctx, s.Owner, plan, time.Time{}); err != nil {
-		return false, fmt.Errorf("provision put %s (owner %d): %w", supi, s.Owner, err)
+		return false, fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
 	}
 	return false, nil
 }
@@ -193,28 +212,30 @@ func (p *Provisioner) Put(ctx context.Context, supi string, d Data) (created boo
 // existed is false if the subscriber was not in the phonebook.
 // The owner itself stays in the TA: the TA cannot delete owners.
 func (p *Provisioner) Delete(ctx context.Context, supi string) (existed bool, err error) {
+	unlock := p.bySUPI.Lock(supi)
+	defer unlock()
 	s, err := p.Lookup(ctx, supi)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("provision delete %s: %w", supi, err)
+		return false, fmt.Errorf("provision delete: %w", err)
 	}
 	for _, cat := range schema.SubscriberCategories() {
 		records, err := p.store.List(ctx, s.Owner, cat, "")
 		if err != nil {
-			return true, fmt.Errorf("provision delete %s (owner %d): %w", supi, s.Owner, err)
+			return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
 		}
 		for _, name := range sortedKeys(records) {
 			k := tastore.Key{Owner: s.Owner, Category: cat, Name: name}
 			if _, err := p.store.Delete(ctx, k); err != nil {
-				return true, fmt.Errorf("provision delete %s (owner %d): %w", supi, s.Owner, err)
+				return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
 			}
 		}
 	}
 	// Last step: the subscriber disappears for the UDR (after its phonebook cache TTL).
 	if err := p.dir.Remove(ctx, supi); err != nil {
-		return true, fmt.Errorf("provision delete %s (owner %d): %w", supi, s.Owner, err)
+		return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
 	}
 	return true, nil
 }
@@ -394,6 +415,18 @@ func (p *Provisioner) put(ctx context.Context, owner uint64, w write, linkUntil 
 
 // subscriberResource looks up a collection and checks that it is subscriber data.
 // provision never writes core data (shared data, application data).
+// maxSUPILen bounds the phonebook key; real SUPIs (imsi-, nai-, gci-, gli-) are far shorter.
+const maxSUPILen = 256
+
+// checkSUPI refuses SUPIs that cannot be a phonebook key: empty, with surrounding
+// spaces, or too long. TS 29.505 allows almost any other string, so no stricter pattern.
+func checkSUPI(supi string) error {
+	if supi == "" || strings.TrimSpace(supi) != supi || len(supi) > maxSUPILen {
+		return fmt.Errorf("%w: invalid SUPI", ErrBadData)
+	}
+	return nil
+}
+
 func subscriberResource(coll string) (schema.Resource, error) {
 	r, err := schema.Lookup(coll)
 	if err != nil {

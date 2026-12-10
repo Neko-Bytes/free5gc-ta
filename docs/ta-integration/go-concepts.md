@@ -68,7 +68,7 @@ HTTP request in its own goroutine, so our code is called by many goroutines at o
 The result is random. `go test -race` finds races while tests run.
 
 **`sync.Mutex`.** A lock. `mu.Lock()` waits until no one else holds it; `mu.Unlock()` releases it.
-→ `tastore/locks.go`: one lock per key, so two updates of the same record take turns.
+→ `internal/keylock/keylock.go`: one lock per key, so two updates of the same record (tastore) or two writes of one subscriber (provision) take turns.
 
 **`atomic.Pointer`.** A pointer that many goroutines can read and swap safely without a mutex.
 → `tasdkdb.Connector.b`: nil until connected, then set once.

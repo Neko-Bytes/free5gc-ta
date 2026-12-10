@@ -3,6 +3,7 @@ package taconn
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 
 	"google.golang.org/grpc"
@@ -62,7 +63,15 @@ func (a LegacyAuth) establish(ctx context.Context, c *Conn) (uint64, error) {
 	cctx, cancel := c.callCtx(ctx)
 	defer cancel()
 	if _, err := c.rpc.GetMap(cctx, &pb.GetMap{}); err != nil {
-		return 0, mapErr(fmt.Sprintf("get_map as owner %d (check admin-owner-id in the TA config)", a.OwnerID), err)
+		err = mapErr(fmt.Sprintf("get_map as owner %d", a.OwnerID), err)
+		if errors.Is(err, ErrUnavailable) || errors.Is(err, context.Canceled) {
+			return 0, err // the TA is not reachable (yet): DialWithRetry tries again
+		}
+		// The TA answered and refused the owner. The real TA reports an unknown caller
+		// as INTERNAL (trust-anchor src/api/rpc.rs get_map → state get_owner_space), so
+		// the code alone does not tell; waiting does not fix it in any case.
+		return 0, fmt.Errorf("%w: owner %d rejected (check admin-owner-id in the TA config): %w",
+			ErrUnauthenticated, a.OwnerID, err)
 	}
 	return a.OwnerID, nil
 }

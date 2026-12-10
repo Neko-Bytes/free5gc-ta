@@ -32,13 +32,17 @@ The UI gets them back with `.`.
 
 | Request | TA step | On TA error |
 |---|---|---|
-| `POST /api/subscriber/:ueId/:plmn[/:n]` | `provision.Create` (fails if it exists) | 409 exists, 400 bad data, 503 not connected, 500 other. MongoDB is not written. |
+| `POST /api/subscriber/:ueId/:plmn[/:n]` | `provision.Create` (fails if it exists) | 409 exists, 400 bad data, 503 not connected, 500 other. MongoDB is not written, the GPSI map included. |
 | `PUT /api/subscriber/:ueId/:plmn` | `provision.Put` (creates if missing; removed slices are deleted) | same |
-| `PATCH ...` | `provision.Put` (the body is a whole subscriber; the frontend does not use PATCH) | same |
+| `PATCH ...` | `provision.Put` of the records the MongoDB PATCH changes; flow rules, QoS flows, charging data stay (`TaPatchSubscriber`) | same; the TA step runs before the first MongoDB write |
 | `DELETE /api/subscriber/:ueId/:plmn` | `provision.Delete` | MongoDB is not changed, so a retry sees the same state |
-| `DELETE /api/subscriber` (several) | `provision.Delete` for each | stops at the first error |
+| `DELETE /api/subscriber` (several) | per subscriber: `provision.Delete`, then its MongoDB rows | stops at the first error; the subscribers before it are gone from both stores |
 | `GET /api/subscriber/:ueId/:plmn` | read from the TA | not in TA or TA error: MongoDB (error is logged) |
-| `GET /api/subscriber` | list from the TA (one row per PLMN) | TA error or empty list: MongoDB |
+| `GET /api/subscriber` | TA rows, filtered by the tenant in MongoDB (D30), plus MongoDB rows not in the TA | MongoDB error: 500 (cannot filter by tenant) |
+
+Error answers carry a short cause (`trust anchor error`, `trust anchor not connected`, the input
+problem, or `<ueId> already exists`), never internal error text. Logs name the route and the owner,
+never the SUPI.
 
 ## Start-up
 
@@ -54,8 +58,14 @@ until the TA is connected, subscriber changes answer **503**. Log lines: `[TA] c
 
 ## Known limits
 
-- The TA subscriber list does not filter by tenant (as before).
-- DELETE of one PLMN deletes the whole subscriber in the TA (all PLMNs), as before.
+- Tenants live in MongoDB only (D30). A TA subscriber without a MongoDB `amData` row (e.g. written by
+  another tool) is listed for admins only.
+- DELETE of one PLMN deletes the whole subscriber in the TA (all PLMNs). Upstream's MongoDB delete also
+  removes the PLMN-independent data (authentication, policy, GPSI map), so the subscriber is gone in
+  effect there too (D31).
+- POST of several subscribers (`/:n`) stops at the first failure; the subscribers before it stay
+  (upstream behaviour; each one is complete in both stores).
+- `provision` serializes writes per SUPI inside one webconsole process only.
 - The MongoDB checks that run before the TA step (duplicate GPSI, "already exists" for a tenant)
   still use MongoDB data only.
 - Upstream: `GET /api/subscriber/:ueId/:plmn` for an unknown subscriber answers 200 with empty data

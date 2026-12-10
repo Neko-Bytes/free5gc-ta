@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -316,5 +317,89 @@ func TestEach(t *testing.T) {
 	}
 	if _, err := s.Each(ctx, authColl); !errors.Is(err, ErrBadData) {
 		t.Errorf("Each on a fixed key: error = %v, want ErrBadData", err)
+	}
+}
+
+// Two creates of one SUPI at the same time (e.g. a double click) must not both add an
+// owner: the loser's owner, with the subscriber's keys in it, could never be deleted.
+func TestParallelCreatesAndPutsOfOneSUPIAddOneOwner(t *testing.T) {
+	p, ta, _ := newTest(t)
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	created := 0
+	for i := range 20 {
+		wg.Go(func() {
+			var ok bool
+			if i%2 == 0 {
+				_, err := p.Create(ctx, supi, sample())
+				if err != nil && !errors.Is(err, ErrExists) {
+					t.Errorf("Create: %v", err)
+				}
+				ok = err == nil
+			} else {
+				c, err := p.Put(ctx, supi, sample())
+				if err != nil {
+					t.Errorf("Put: %v", err)
+				}
+				ok = c
+			}
+			if ok {
+				mu.Lock()
+				created++
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	ta.mu.Lock()
+	owners := ta.nextOwner - 10
+	ta.mu.Unlock()
+	if owners != 1 || created != 1 {
+		t.Errorf("owners added = %d, creates that won = %d; want 1 and 1", owners, created)
+	}
+	if p.bySUPI.Size() != 0 {
+		t.Errorf("%d SUPI locks left after all calls returned", p.bySUPI.Size())
+	}
+}
+
+func TestErrorsDoNotContainTheSUPI(t *testing.T) {
+	ctx := context.Background()
+	t.Run("create", func(t *testing.T) {
+		p, ta, _ := newTest(t)
+		ta.addErr = fmt.Errorf("simulated: %w", taconn.ErrUnavailable)
+		_, err := p.Create(ctx, supi, sample())
+		if err == nil || strings.Contains(err.Error(), supi) {
+			t.Errorf("error = %v, want an error without the SUPI", err)
+		}
+	})
+	t.Run("delete", func(t *testing.T) {
+		p, ta, _ := newTest(t)
+		ta.SetErr(fmt.Errorf("simulated: %w", taconn.ErrUnavailable))
+		_, err := p.Delete(ctx, supi)
+		if err == nil || strings.Contains(err.Error(), supi) || !errors.Is(err, taconn.ErrUnavailable) {
+			t.Errorf("error = %v, want ErrUnavailable without the SUPI", err)
+		}
+	})
+}
+
+// A SUPI that the phonebook would refuse is refused before AddOwner: otherwise the
+// owner, with the keys written into it, would stay in the TA unreferenced.
+func TestInvalidSUPIAddsNoOwner(t *testing.T) {
+	for name, s := range map[string]string{
+		"empty":    "",
+		"spaces":   " imsi-1 ",
+		"too long": "imsi-" + strings.Repeat("1", maxSUPILen),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, ta, _ := newTest(t)
+			_, err := p.Put(context.Background(), s, sample())
+			if !errors.Is(err, ErrBadData) {
+				t.Fatalf("Put error = %v, want ErrBadData", err)
+			}
+			if ta.nextOwner != 10 || ta.Writes() != 0 {
+				t.Errorf("owner added (%d) or writes done (%d) for an invalid SUPI", ta.nextOwner, ta.Writes())
+			}
+		})
 	}
 }

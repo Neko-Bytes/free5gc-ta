@@ -128,6 +128,8 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
       2026-07-10; upstream v4.2.3 has `127.0.0.18`). No host interface has that address, so `run.sh` with
       these configs is not expected to work. Phase 8 uses its own configs.
 
+- [x] Code review fixes (tasdk, UDR, webconsole; LOG.md 2026-12-10, decisions D30-D33)
+
 ### Phase 8: container lab (decisions D29)
 Goal: the core, the TA, a gNB and a UE as containers; one UE registers, gets a PDU session and pings
 through the UPF, with UDR and the webconsole on the TA. This replaces `test.sh` as the end-to-end proof.

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -217,4 +219,71 @@ func TestParallelLookups(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// pausingBackend holds the first phonebook read until the test releases it, so a test
+// can run Remove while a Lookup is half-way through its TA read.
+type pausingBackend struct {
+	*tastore.MemBackend
+	paused  atomic.Bool   // not sync.Once: Remove's own read must not wait for this one
+	reached chan struct{} // closed when the read has its answer
+	release chan struct{} // the read returns after this is closed
+}
+
+func (p *pausingBackend) Read(ctx context.Context, l taconn.Location) ([]byte, error) {
+	v, err := p.MemBackend.Read(ctx, l)
+	if l == phonebookLoc(supi) && p.paused.CompareAndSwap(false, true) {
+		close(p.reached)
+		<-p.release
+	}
+	return v, err
+}
+
+func TestRemoveDuringLookupDoesNotCacheTheOldEntry(t *testing.T) {
+	ctx := context.Background()
+	b := &pausingBackend{MemBackend: tastore.NewMemBackend(),
+		reached: make(chan struct{}), release: make(chan struct{})}
+	b.SetRaw(phonebookLoc(supi), []byte(`{"ownerId":7}`))
+	d := New(tastore.New(b), core, Options{CacheTTL: time.Hour})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.Lookup(ctx, supi) // reads the entry, then waits in pausingBackend
+		done <- err
+	}()
+	<-b.reached
+	if err := d.Remove(ctx, supi); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	close(b.release)
+	if err := <-done; err != nil {
+		t.Fatalf("Lookup: %v", err) // it read the entry before the delete: fine
+	}
+
+	if e, err := d.Lookup(ctx, supi); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Lookup after Remove = (%+v, %v), want ErrNotFound (stale cache)", e, err)
+	}
+}
+
+func TestErrorsDoNotContainTheSUPI(t *testing.T) {
+	d, b, _ := newTestDirectory(Options{CacheTTL: -1})
+	ctx := context.Background()
+	b.SetErr(fmt.Errorf("simulated: %w", taconn.ErrUnavailable))
+	for name, err := range map[string]error{
+		"lookup":   func() error { _, err := d.Lookup(ctx, supi); return err }(),
+		"register": d.Register(ctx, supi, Entry{OwnerID: 5}),
+		"remove":   d.Remove(ctx, supi),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if strings.Contains(err.Error(), supi) {
+				t.Errorf("error text contains the SUPI: %v", err)
+			}
+			if !errors.Is(err, taconn.ErrUnavailable) {
+				t.Errorf("error chain lost the kind: %v", err)
+			}
+		})
+	}
 }

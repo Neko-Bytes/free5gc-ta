@@ -154,3 +154,32 @@ host state (gtp5g build, leftover `upfgtp` links). The core against the real TA 
 (third TestRegistration run). Consequences: phase 8 = container lab, mTLS moves to phase 9; `test.sh` and the
 TA seeding in `test/` stay usable but are not a gate. Note: the containers still use namespaces (Docker
 creates them), and the UPF still needs gtp5g on the host kernel.
+
+**D30. Tenants stay in MongoDB; the TA subscriber list is filtered through MongoDB (2026-12-10).**
+A tenant is management data of the webconsole (logins, tenants), not subscriber data, and changes with
+administration; every TA write is permanent. `GET /api/subscriber` takes the rows from the TA and keeps a
+row for a non-admin only if MongoDB's `amData` row has the user's `tenantId` (fail closed; MongoDB error =
+500). Before, the TA list ignored tenants: a tenant user saw every tenant's subscribers (code review of
+2026-12-10).
+
+**D31. Deleting a subscriber in one PLMN deletes the whole subscriber in the TA.** Upstream's MongoDB
+delete for one (SUPI, PLMN) also removes `authenticationSubscription`, the policy data and the GPSI map,
+which are per SUPI: the subscriber cannot register in any PLMN afterwards. A per-PLMN delete in the TA
+would leave a subscriber without credentials. Not done: per-PLMN deletion of PLMN-scoped records only.
+
+**D32. UDR refuses `dbConnectorType: mongodb`.** The Mongo connect is removed in this fork, so a
+`mongodb` UDR started, registered at NRF and failed every request. The Mongo connector code stays: upstream
+has it (`internal/database`, since 2024), and deleting it would conflict at every upstream merge. To compare
+with upstream behaviour, run the upstream image (`free5gc/udr:v4.2.3`, container lab).
+
+**D33. Rules from the code review of 2026-12-10 (apply to all later work).**
+- A sequence of TA writes that belongs together (check, then create) is serialized per key
+  (`internal/keylock`) and has a parallel test; a single-call test is not enough.
+- A cache that a delete must invalidate is invalidated after the delete, and in-flight reads must not
+  re-fill it (`directory` `gen`).
+- An assumption about the TA's answer (gRPC code, empty value) cites the Rust handler, and the fake TA
+  in the tests answers the same way.
+- Every config duration rejects values without a unit; every connector type that cannot work is refused
+  at startup.
+- No SUPI or key in error texts, logs or HTTP answers of our code; owner IDs are fine.
+- Every fix is checked by breaking it once: the new test must fail without the fix.

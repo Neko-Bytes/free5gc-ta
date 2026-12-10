@@ -31,6 +31,7 @@ type fakeTA struct {
 	lastCaller  []uint64          // owner IDs seen in id-bin, in call order
 	readErr     error             // if set, Read returns it
 	blockReads  bool              // if set, Read waits until the client gives up
+	getMapErr   error             // if set, GetMap returns it
 	nextOwnerID uint64
 }
 
@@ -47,8 +48,11 @@ func dataKey(owner uint64, cat []byte, key []byte) string {
 	return fmt.Sprintf("%d/%x/%s", owner, cat, key)
 }
 
-// caller reads the id-bin metadata like the real legacy listener does.
-func (f *fakeTA) caller(ctx context.Context) (uint64, error) {
+// caller reads the id-bin metadata like the real legacy listener does. An unknown
+// owner gets unknownOwner: the real TA's get_map answers INTERNAL
+// (trust-anchor src/api/rpc.rs, get_map); the other RPCs here use UNAUTHENTICATED
+// (not checked against the real TA).
+func (f *fakeTA) caller(ctx context.Context, unknownOwner ...codes.Code) (uint64, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	vals := md.Get("id-bin")
 	if len(vals) != 1 || len(vals[0]) != 8 {
@@ -59,7 +63,11 @@ func (f *fakeTA) caller(ctx context.Context) (uint64, error) {
 	defer f.mu.Unlock()
 	f.lastCaller = append(f.lastCaller, id)
 	if !f.owners[id] {
-		return 0, status.Errorf(codes.Unauthenticated, "unknown owner %d", id)
+		code := codes.Unauthenticated
+		if len(unknownOwner) > 0 {
+			code = unknownOwner[0]
+		}
+		return 0, status.Errorf(code, "unknown owner %d", id)
 	}
 	return id, nil
 }
@@ -76,7 +84,13 @@ func (f *fakeTA) GetTaId(context.Context, *pb.Empty) (*pb.TaId, error) {
 }
 
 func (f *fakeTA) GetMap(ctx context.Context, _ *pb.GetMap) (*pb.GetMapResponse, error) {
-	if _, err := f.caller(ctx); err != nil {
+	f.mu.Lock()
+	mapErr := f.getMapErr
+	f.mu.Unlock()
+	if mapErr != nil {
+		return nil, mapErr
+	}
+	if _, err := f.caller(ctx, codes.Internal); err != nil {
 		return nil, err
 	}
 	return &pb.GetMapResponse{}, nil
@@ -352,5 +366,36 @@ func TestDialWithRetryStopsOnUnauthenticated(t *testing.T) {
 	}
 	if attempts != 0 {
 		t.Errorf("retried %d times, want no retry for a rejected identity", attempts)
+	}
+}
+
+// The owner check at startup: an unreachable TA is retried; a TA that answers and
+// refuses the owner stops the retry (waiting does not fix a wrong admin-owner-id).
+func TestDialWithRetryOwnerCheck(t *testing.T) {
+	tests := map[string]struct {
+		getMapErr error
+		wantKind  error
+		wantRetry bool
+	}{
+		"unknown owner (real TA: INTERNAL)": {status.Error(codes.Internal, "Error getting map: unknown owner"), ErrUnauthenticated, false},
+		"permission denied":                 {status.Error(codes.PermissionDenied, "no"), ErrUnauthenticated, false},
+		"TA not ready":                      {status.Error(codes.Unavailable, "starting"), ErrUnavailable, true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeTA()
+			f.getMapErr = tc.getMapErr
+			cfg := startFakeTA(t, f)
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			attempts := 0
+			_, err := DialWithRetry(ctx, cfg, 20*time.Millisecond, func(int, error) { attempts++ })
+			if !errors.Is(err, tc.wantKind) {
+				t.Fatalf("error = %v, want %v", err, tc.wantKind)
+			}
+			if retried := attempts > 0; retried != tc.wantRetry {
+				t.Errorf("retried %d times, want retry = %v", attempts, tc.wantRetry)
+			}
+		})
 	}
 }

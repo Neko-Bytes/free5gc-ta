@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/internal/keylock"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
 )
 
@@ -40,7 +41,7 @@ func (k Key) String() string { return k.location().String() }
 // Store reads and writes JSON records. It is safe for use by many goroutines.
 type Store struct {
 	b     Backend
-	locks keyLocks
+	locks keylock.Locks[Key]
 }
 
 // New returns a Store on top of b.
@@ -72,7 +73,7 @@ func (s *Store) Put(ctx context.Context, k Key, typ string, data []byte) (create
 		return false, fmt.Errorf("tastore put %s: %w", k, err)
 	}
 
-	unlock := s.locks.lock(k)
+	unlock := s.locks.Lock(k)
 	defer unlock()
 
 	raw, err := s.b.Read(ctx, k.location())
@@ -96,7 +97,7 @@ func (s *Store) Put(ctx context.Context, k Key, typ string, data []byte) (create
 // Delete writes a tombstone. existed is false if there was nothing to delete; then
 // nothing is written (every TA write is a permanent audit-log entry).
 func (s *Store) Delete(ctx context.Context, k Key) (existed bool, err error) {
-	unlock := s.locks.lock(k)
+	unlock := s.locks.Lock(k)
 	defer unlock()
 
 	existed, err = s.exists(ctx, k)
@@ -146,7 +147,7 @@ type UpdateFunc func(current []byte) (updated []byte, err error)
 // (e.g. two parallel SQN patches). It returns the data before and after.
 // Nothing is written if the new data equals the stored record.
 func (s *Store) Update(ctx context.Context, k Key, typ string, fn UpdateFunc) (before, after []byte, err error) {
-	unlock := s.locks.lock(k)
+	unlock := s.locks.Lock(k)
 	defer unlock()
 
 	raw, err := s.b.Read(ctx, k.location())

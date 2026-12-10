@@ -171,7 +171,7 @@ func TestUpdateIsSerializedPerKey(t *testing.T) {
 	if string(got) != fmt.Sprintf(`{"N":%d}`, n) {
 		t.Errorf("counter = %s, want %d: updates were lost", got, n)
 	}
-	if size := s.locks.size(); size != 0 {
+	if size := s.locks.Size(); size != 0 {
 		t.Errorf("%d lock entries left over, want 0", size)
 	}
 }

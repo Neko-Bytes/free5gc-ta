@@ -351,3 +351,31 @@ webconsole with an unchanged copy of `config/webuicfg.yaml`. Login `admin`/`free
 - `docker/config/*.yaml`: free5gc-compose's files + `[TA LAB]` lines (`trustAnchor.addr: trust-anchor:9000`).
 - Not built, not run: the Docker socket needs sudo for this user (8a blocked on the user).
 - Docs: `container-lab.md`, linked from `README.md`.
+
+## 2026-12-10 — Code review fixes (tasdk, UDR, webconsole)
+
+Two `/code-review high` runs (other sessions): tasdk + UDR, then the webconsole TA code. Each finding
+re-checked in the code (TA side in `trust-anchor/src/api/rpc.rs` and `src/state/mod.rs`).
+- tasdk:
+  - `provision`: Create/Put/Delete per SUPI serialized (`internal/keylock`, moved out of tastore). Without
+    the lock, 20 parallel creates/puts added 5 owners (mutation check); with it, 1.
+  - `provision`: invalid SUPI refused before `AddOwner` (an empty SUPI from an unmapped GPSI in PATCH
+    added an owner, then `Register` refused it).
+  - `directory.Remove`: delete, then forget; in-flight lookups no longer re-cache (`gen`). The race test
+    fails without the guard.
+  - `taconn`: a refused owner stops `DialWithRetry` (the real TA answers INTERNAL; the fake TA answered
+    UNAUTHENTICATED and hid this).
+  - SUPI no longer in error texts (`directory.redact`, provision messages).
+- UDR: `mongodb` refused (D32); durations without a unit refused; no SUPI in the 404/500 error chain.
+  golangci-lint tasdkdb + pkg: 10 → 0.
+- Webconsole: tenant leak in the list fixed (D30); MongoDB-only rows listed again; GPSI map written after
+  the TA step (POST, PUT); PATCH: TA first and only the records the MongoDB PATCH changes; multi-delete
+  per subscriber in both stores; `mongodb` section required again (a config without it crashed);
+  shutdown closes the TA after the HTTP server; error answers and logs without SUPI or internal text.
+  golangci-lint WebUI + factory + webui_service: 22 → 0.
+- Not changed (decided or upstream): GPSI identity lookup (known limit), D24 cache, batch POST stops
+  half-way (upstream), per-PLMN delete (D31), UDR exit code 0 after a refused TA identity (upstream
+  `Start()` pattern).
+- Checks: gofmt, go vet (tasdk also `-tags=interop`), `go test -race ./...` and golangci-lint 0 issues in
+  tasdk, UDR (tasdkdb, pkg) and webconsole (WebUI, factory, webui_service); `test/` `TestUeTaData` green.
+  Not run: the container lab, TestRegistration, interop tests against a real TA.
