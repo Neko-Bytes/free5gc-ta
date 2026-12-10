@@ -50,7 +50,10 @@ func mongoSubsData(ueId, servingPlmnId string) (*SubsData, error) {
 	if err != nil {
 		return nil, err
 	}
-	chargingDatasInterface, err := mongoapi.RestfulAPIGetMany(chargingDataColl, filter)
+	// PCF stores a per-session copy of each charging document here, with a ratingGroup
+	// (decisions D36). Only the provisioned documents (no ratingGroup) belong to the subscriber.
+	provisioned := bson.M{"ueId": ueId, "servingPlmnId": servingPlmnId, "ratingGroup": bson.M{"$exists": false}}
+	chargingDatasInterface, err := mongoapi.RestfulAPIGetMany(chargingDataColl, provisioned)
 	if err != nil {
 		return nil, err
 	}

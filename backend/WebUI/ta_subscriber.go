@@ -44,6 +44,9 @@ const (
 	paramServingPlmn = "servingPlmnId"
 )
 
+// msisdnPrefix starts a GPSI of the MSISDN kind (TS 29.571); alone it means "no GPSI".
+const msisdnPrefix = "msisdn-"
+
 // ErrTaNotConnected means that the webconsole has no TA connection (yet).
 var ErrTaNotConnected = errors.New("trust anchor not connected")
 
@@ -198,6 +201,11 @@ func taData(plmn string, s *SubsData, tenantId string) (provision.Data, error) {
 		}
 	}
 	gpsi := getMsisdn(s.AccessAndMobilitySubscriptionData.Gpsis)
+	if gpsi == msisdnPrefix {
+		// The UI sends "msisdn-" for an empty GPSI field; upstream validate() treated it as
+		// no GPSI too. Indexed, it would make every such subscriber a "duplicate gpsi".
+		gpsi = ""
+	}
 	d.GPSI = &gpsi
 
 	// One smData item per network slice (the UDR lists them all).

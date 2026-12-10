@@ -341,6 +341,23 @@ func TestTaGPSIIndex(t *testing.T) {
 	}
 }
 
+// An empty GPSI field arrives as "msisdn-" (found in the container lab, LOG.md 2026-12-10).
+// It means "no GPSI": several such subscribers must not collide in the GPSI index.
+func TestTaEmptyGPSIIsNone(t *testing.T) {
+	useTestTA(t)
+	ctx := context.Background()
+	for _, supi := range []string{"imsi-208930000000011", "imsi-208930000000012"} {
+		in := sampleSubs()
+		in.AccessAndMobilitySubscriptionData.Gpsis = []string{"msisdn-"}
+		if err := TaSaveSubscriber(ctx, supi, testPlmn, in, true, ""); err != nil {
+			t.Fatalf("create %s with an empty GPSI: %v", supi, err)
+		}
+	}
+	if supi, err := gpsiToSupi(ctx, "msisdn-"); err != nil || supi != "" {
+		t.Errorf(`index entry for "msisdn-" = (%q, %v), want none`, supi, err)
+	}
+}
+
 // PATCH merges like MongoDB's RestfulAPIMergePatch: fields the body leaves out stay.
 func TestTaPatchMergesRecords(t *testing.T) {
 	useTestTA(t)

@@ -190,7 +190,7 @@ func getMsisdn(gpsis interface{}) string { // select first msisdn from gpsis
 	gpsisReflected := reflect.ValueOf(gpsis) // use reflect to range over interface{}
 	for i := 0; i < gpsisReflected.Len(); i++ {
 		gpsi := gpsisReflected.Index(i).Interface().(string) // transform type reflect.value to string
-		if strings.HasPrefix(gpsi, "msisdn-") {              // check if gpsi contain prefix "msisdn-"
+		if strings.HasPrefix(gpsi, msisdnPrefix) {           // check if gpsi contain prefix "msisdn-"
 			msisdn = gpsi
 		}
 	}
@@ -202,7 +202,7 @@ func getMsisdn(gpsis interface{}) string { // select first msisdn from gpsis
 // (decisions D34). Other ueIds (IMSI) are returned as they are. An unknown GPSI gives
 // "" and no error; a TA failure gives an error (not "unknown": that would answer 404).
 func gpsiToSupi(ctx context.Context, ueId string) (string, error) {
-	if !strings.HasPrefix(ueId, "msisdn-") {
+	if !strings.HasPrefix(ueId, msisdnPrefix) {
 		return ueId, nil
 	}
 	supi, err := TaSupiByGPSI(ctx, ueId)
@@ -978,7 +978,7 @@ func PostSubscriberByID(c *gin.Context) {
 	gpsi := getMsisdn(toBsonM(subsData.AccessAndMobilitySubscriptionData)["gpsis"])
 	gpsiInt := 0
 	if gpsi != "" {
-		if len(gpsi) > 7 && gpsi[:7] == "msisdn-" { // case: MSISDN
+		if len(gpsi) > 7 && gpsi[:7] == msisdnPrefix { // case: MSISDN
 			gpsiInt, err = strconv.Atoi(gpsi[7:])
 		}
 
@@ -1035,7 +1035,7 @@ func PostSubscriberByID(c *gin.Context) {
 //nolint:unused // [MONGO REMOVED] MongoDB-only, kept for upstream merges (decisions D37)
 func validate(supi string, gpsi string) bool {
 	// If GPSI is empty, skip to check it.
-	if gpsi == "msisdn-" {
+	if gpsi == msisdnPrefix {
 		return true
 	}
 	filter := bson.M{"gpsi": gpsi}
