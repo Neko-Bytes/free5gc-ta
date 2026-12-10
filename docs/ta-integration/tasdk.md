@@ -18,7 +18,7 @@ Read the packages from the bottom up, in this order.
   - `Config{Addr, Auth, CallTimeout}`, `Dial` (one attempt), `DialWithRetry` (keeps trying).
   - `Conn.Read`, `Write`, `ListCategory`, `AddOwner`, `OwnerID`, `TaID`, `Close`.
   - `Auth`: how the caller proves who it is. Today `LegacyAuth{OwnerID: 1}`: sends the owner ID
-    as `id-bin` metadata to the TA's plaintext listener. Later: an mTLS variant (phase 8).
+    as `id-bin` metadata to the TA's plaintext listener. Later: an mTLS variant (phase 9).
   - Error kinds: `ErrUnavailable`, `ErrDenied`, `ErrUnauthenticated`, `ErrInvalidArgument`,
     `ErrNotFound`, `ErrInternal`, `ErrInvalidConfig`.
 - **Important rules:**

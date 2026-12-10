@@ -86,7 +86,7 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 - [x] Tests with MemBackend (`connector_test.go`, `filter_test.go`, `pkg/factory/config_test.go`); whole UDR suite green
 - [x] Run UDR with `trust-anchor-sdk` against the real TA (UDR + NRF, Nudr calls with curl): 11 calls as expected.
       See LOG.md 2026-12-08 "Phase 5 against the real TA"
-- [ ] Run with the whole core and a UE registration (moved to phase 7: needs subscribers provisioned by phase 6)
+- [x] Run with the whole core and a UE registration: done in-process in phase 7; with a real UE in phase 8
 - [ ] Known, not changed (handler code untouched): some handlers log a failed PUT and still answer 204
       (e.g. `processor/amf3_gpp_access_registration_document.go:50-54`). Fix later in the handlers if needed.
       Seen on the real TA: PUT authentication-status for an unknown SUPI → 204 (`processor/authentication_status_document.go:27-31`).
@@ -103,7 +103,7 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
 - [ ] Map which Mongo collections are subscriber data before removing the dual write
       (known so far: PCF and CHF read flow rules, QoS flows, charging data from MongoDB directly)
 
-### Phase 7: clean-up and end-to-end
+### Phase 7: clean-up and core-level checks
 - [x] Delete old `ta/`, `ta-pb/`, `tadb/` in UDR and webconsole (webconsole: phase 6; UDR: phase 7)
 - [x] `dbConnectorType: trust-anchor` now selects the tasdk connector; `trust-anchor-sdk` stays as an
       alias (decisions D21). Smoke test with the unchanged `config/udrcfg.yaml` against the real TA
@@ -112,37 +112,87 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
       `TestUeTaData`); UDR in the tests uses `trust-anchor`. `test/` is otherwise upstream v4.2.3 (decisions D22)
 - [x] Submodule pointers = release v4.2.3 again; UDR fork merged with upstream v1.4.4, webconsole fork
       with v1.4.5 (decisions D23). Fixed the test build (`openapi`) and the NF config validation errors
-- [ ] Rebuild `bin/` (`make all`): the binaries are from the old NF versions
+- ~~Rebuild `bin/` (`make all`)~~ Not needed for any gate any more: phase 8 builds images from source.
+      Only `run.sh` and `test.sh` use `bin/`; rebuild it before you use them.
 - [x] UDR handlers back to upstream semantics (collation, merge patch, patch-extend, delete errors;
       decisions D25, D26); `tastore` skips unchanged writes (D27)
-- [ ] Tests that do not call `InsertUeToMongoDB` (`non3gpp_test.go`, `tngf_test.go`): not checked
-- [ ] `./test.sh TestRegistration` passes with UDR on TA (needs the Docker TA and MongoDB:
-      PCF and CHF read flow rules, QoS flows and charging data from MongoDB directly)
+- [x] Core against the real TA, in-process (`./test.sh TestRegistration`, third run, LOG.md 2026-12-10):
+      every UDR call of registration and session set-up goes through the TA (auth GET/PATCH, auth-status,
+      am-data, amf-3gpp, smf-selection, smf-registrations, sdm-subscriptions, policy am-data, sm-data)
+- ~~`./test.sh TestRegistration` passes end to end~~ No longer a gate (decisions D29). Its PDU session and
+      ping need the test's own UPF namespace and the host's gtp5g; they failed on host state (stale
+      `upfgtp` link), not on the TA. The UE end-to-end proof moves to phase 8. `test.sh` stays usable
+      (it seeds into the TA, `TestUeTaData` keeps that code green); it is not maintained as a gate.
+- ~~Tests that do not call `InsertUeToMongoDB` (`non3gpp_test.go`, `tngf_test.go`)~~ Dropped with D29.
+- Known, not changed: `config/amfcfg.yaml:8` and `config/upfcfg.yaml:21` use `10.0.1.1` (commit `4559255`,
+      2026-07-10; upstream v4.2.3 has `127.0.0.18`). No host interface has that address, so `run.sh` with
+      these configs is not expected to work. Phase 8 uses its own configs.
 
-### Phase 8: TANDEM target (after talking to TANDEM about `sdr/free5gc-ta`)
+### Phase 8: container lab (decisions D29)
+Goal: the core, the TA, a gNB and a UE as containers; one UE registers, gets a PDU session and pings
+through the UPF, with UDR and the webconsole on the TA. This replaces `test.sh` as the end-to-end proof.
+
+Layout (tested with `docker compose config`, LOG.md 2026-12-10):
+```
+~/dfki/free5gc-compose/        upstream, pinned, never edited (checkout 887b9a1 = the TANDEM lab pin,
+                               images v4.2.3 = our submodules; its main uses v4.3.0)
+~/dfki/free5gc/docker/         ours, in the fork
+  compose.yaml                 include: ../../free5gc-compose/docker-compose.yaml + overrides
+  Dockerfile.udr, Dockerfile.webui
+  config/udrcfg.yaml, config/webuicfg.yaml
+```
+How the override works: `include` loads the base file, and its relative paths stay relative to its own
+folder. A service with the same name merges: `image`, `command` are replaced, a volume with the same
+container path replaces the base mount, a new service is added. Do not use `-f base -f ours` instead:
+then all relative paths resolve from the base folder, and our config mount silently points to theirs.
+
+- [ ] 8a. Host and base stack, unchanged upstream: `free5gc-compose` at `887b9a1`, `docker compose up`,
+      subscriber in the upstream webui, UERANSIM UE registers, `ping -I uesimtun0` works.
+      Proves the host (Docker without sudo, `sctp`, `gtp5g` version for the v4.2.3 UPF) before our changes.
+- [ ] 8b. Images from our fork: `docker/Dockerfile.udr`, `Dockerfile.webui` (multi-stage; build context =
+      free5gc root, because of the `replace => ../../tasdk` lines; runtime layout as in free5gc-compose
+      `nf_udr/Dockerfile`: binary in `/free5gc`, configs in `/free5gc/config`). Check: the UDR start
+      banner shows our commit.
+- [ ] 8c. `docker/compose.yaml`: include the base; override `free5gc-udr` and the webui (image + config);
+      `config/udrcfg.yaml` = the free5gc-compose file with `dbConnectorType: trust-anchor` and the
+      `trustAnchor` section. Check with `docker compose config`: our images, our config mounts, the
+      other NFs unchanged. MongoDB stays (PCF and CHF read flow rules, QoS flows and charging data from it).
+- [ ] 8d. TA reachability: UDR and webui join the TA's Docker network (`trust-anchor_monitoring`,
+      from `trust-anchor/docker-compose.yml`, service `trust-anchor`, port 9000) as an external network;
+      `trustAnchor.addr: trust-anchor:9000`. The legacy listener has no authentication: do not publish it
+      beyond `127.0.0.1` on the host (its default `TA_LEGACY_BIND`). Check: UDR logs `[tasdk] connected`
+      before its NRF registration.
+- [ ] 8e. End to end: provision the UE's subscriber through our webui (→ `provision` → TA, plus MongoDB
+      for PCF/CHF); UERANSIM UE registers, PDU session, `ping -I uesimtun0`. Evidence: UDR log with every
+      Nudr call answered from the TA; LOG.md entry. Then delete the subscriber in the webui and check
+      that a new registration fails with `USER_NOT_FOUND`.
+- [ ] 8f. Docs: `docs/ta-integration/container-lab.md` (start, stop, reset the TA data, known limits);
+      link from `README.md` and `howto.md`.
+
+Open in this phase (decide while doing it):
+- Pinned container IPs (the TANDEM lab pins UDR .60, webui .61 on `privnet`): needed only if the TA gets
+  an allow list. The legacy listener has none.
+- Reset between runs: the TA keeps every owner forever. Decide between a fresh TA volume per run and
+  provisioning a new SUPI per run.
+- RAN: UERANSIM first (already in free5gc-compose, separate gNB and UE containers). OAI gNB/nrUE in
+  RF-simulator mode (the TANDEM lab's RAN software) later, as one more override.
+
+### Phase 9: mTLS and home DIDs (our own, decisions D28)
+Against the TA's client contract (`trust-anchor/docs/mtls-clients.md`) and TA profile `config/TANDEM-core`.
+TANDEM's `taclient` (`dfki/free5gc-ta/taclient/`) is a working reference for the same contract; read it, do
+not import it (`notes/tandem.md`).
 - [ ] `taconn.MTLSAuth` (Ed25519 key, DID in certificate, owner from `add_owner`)
 - [ ] Home DIDs in `provision`; cache invalidation via `subscribe_value_updates`; UE takeover test
 
 ## Open decisions
-1. Relation to TANDEM's fork `sdr/free5gc-ta` (`git-in.dfki.de/sdr/free5gc-ta`, branch `feature/ta-integration`).
-   **New fact (TA main `903a8f5`, merged 2026-12-08):** the TA guide's section "State" says TANDEM already built
-   steps 1-4 there and merged them on 2026-11-20: a shared mTLS client `taclient` used by UDR and webconsole,
-   home DIDs, the UE takeover test, and the category move. That overlaps with our phases 1, 6 and 8.
-   Decide before phase 6: build on their `taclient`, merge with it, or keep `tasdk` separate.
-   **2026-12-08:** no read access to the fork (GitLab: not found / no permission). User decision: continue
-   with `tasdk` (decisions D18). Revisit when access is granted.
+1. ~~Relation to TANDEM's fork `sdr/free5gc-ta`~~ **Settled 2026-12-10 (decisions D28):** `tasdk` stays an
+   independent implementation. History: D18 (2026-12-08, no access), LOG.md 2026-12-10. Facts: `notes/tandem.md`.
 2. Final module path (matters only when the `replace` lines go away).
-3. Should volatile context (AMF/SMF registrations, SQN) live in TA? A schema-table choice; settle before phase 8.
+3. Should volatile context (AMF/SMF registrations, SQN) live in TA? A schema-table choice; settle before phase 9.
 
 ## To remember (not planned yet, needs research)
-- **Container lab: free5gc core, gNB and UE as separate containers, attached to the TA's Docker network.**
-  Likely start: upstream `free5gc-compose` (with UERANSIM), swap in our UDR and webconsole images.
-  Open research: matching image versions to our v1.4.x submodules, gtp5g on the host for UPF,
-  UERANSIM vs free-ran-ue, reaching the TA via an external network (`trust-anchor_monitoring` /
-  `tandem-lab-operator_core`, unverified).
-  Things already kept in mind in the phases so this stays easy later: no `localhost` defaults,
-  connect to the TA before registering at NRF, Docker build context = free5gc root (because of
-  the `replace` lines), a provisioning CLI for seeding, key files mounted as files (phase 8).
+- Container lab: now phase 8. Still unplanned from that note: a provisioning CLI for seeding without the
+  webui; key files mounted as files (needed with phase 9).
 
 ## Log
 - 2026-12-08: phase 0 done; phase 1 code and tests written, not yet compiled.

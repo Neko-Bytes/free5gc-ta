@@ -307,3 +307,32 @@ webconsole with an unchanged copy of `config/webuicfg.yaml`. Login `admin`/`free
   exhausted" and the PDU session fails.
 - golangci-lint (new rule): tasdk 0 issues; UDR tasdkdb+service 11 → 7 (removed the `err` shadows in
   this phase's code; the rest predates it: gci import order, 3 long test lines, one shadow in `PutDataToDB`).
+
+## 2026-12-10 — TANDEM repos cloned; relation to `sdr/free5gc-ta` checked
+
+- Access granted. Cloned `git-in.dfki.de:sdr/free5gc-ta` (`650a06b`) and `sdr/tandem` (`88dc9ce`) next to
+  `free5gc/`. Read only; nothing built or run.
+- Compared `taclient` + their UDR/webconsole branches with `tasdk`. Result in `notes/tandem.md`; summary in
+  PLAN.md open decision 1. Phase 8 set on hold.
+- Found: their UDR (`origin/submodule-udr-v1.4.4`) queries sm-data without the ignore-case collation that
+  upstream v1.4.4 uses, and its TA filter compares with `reflect.DeepEqual`. That is the bug of our D25.
+  Not reported to TANDEM (needs the user's OK).
+- Docs/setup: workspace `CLAUDE.md` (layout, rules, test seeding line), `.claude/rules/tandem.md`.
+- Same day, user decision: `sdr/free5gc-ta` is TANDEM's implementation; `tasdk` stays separate (decisions
+  D28). PLAN.md open decision 1 settled; phase 8 renamed "mTLS and home DIDs" and no longer on hold.
+
+## 2026-12-10 — Phase 7 closed; phase 8 = container lab
+
+- User decision: no gNB/UE in hand-made network namespaces; gNB and UE as containers (D29).
+- Checked `free5gc-compose` at the TANDEM lab pin `887b9a1` (scratch clone): no free5gc source and no
+  submodules; it runs prebuilt upstream images (`free5gc/<nf>:v4.2.3`) with its own configs on `privnet`
+  10.100.200.0/24, and ships UERANSIM (`free5gc/ueransim`, gNB + UE). The user's clone
+  (`~/dfki/free5gc-compose`, `3d203f7`) defaults to v4.3.0: check out `887b9a1`.
+- Tested the override with `docker compose config` (no containers started): our file `include`s the base
+  file and overrides `free5gc-udr`. Result: our image and our config mount for UDR; NRF keeps its own
+  config path. With `-f base -f ours` instead, our relative config path resolved into the base folder.
+- TA side: `trust-anchor/docker-compose.yml` has network `monitoring` (→ `trust-anchor_monitoring`),
+  service `trust-anchor`, legacy port published only on `127.0.0.1` by default.
+- PLAN.md: phase 7 closed (TestRegistration as gate dropped, D29); phase 8 container lab (8a-8f);
+  mTLS renumbered to phase 9 (forward references in decisions.md and tasdk.md updated; older LOG
+  entries keep "phase 8" as written).

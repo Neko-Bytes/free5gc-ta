@@ -27,7 +27,7 @@ Why: existing subscribers stay readable. Keys that collided or never matched in 
 only written by UDR at runtime, so fixing them loses nothing important.
 
 **D7. UDR never creates TA owners.**
-Why: an unknown SUPI in a PUT must not create a permanent owner; with mTLS (phase 8) UDR could
+Why: an unknown SUPI in a PUT must not create a permanent owner; with mTLS (phase 9) UDR could
 not even do it. Creating subscribers is the webconsole's job.
 
 **D8. TA errors are 500, never 404.**
@@ -55,7 +55,7 @@ Why: in a container, `localhost` is the container itself; a silent wrong default
 clear startup error.
 
 **D14. Keep it small.** Only what a current phase needs is built. Example: `MemBackend.Raw` was
-removed because nothing used it; mTLS waits for phase 8.
+removed because nothing used it; mTLS waits for phase 9.
 
 **D15. Delete order: data first, phonebook entry last.** (Changed from the first plan, which had
 the phonebook first.) Why: if a step fails, the entry still points to the owner, so a retry can
@@ -72,6 +72,9 @@ input must not cost one.
 **D18. Keep `tasdk` separate from TANDEM's `taclient` (for now).** Why: we have no read access to
 `sdr/free5gc-ta` (2026-12-08), and the user chose to continue. Their documented design is kept in
 mind: phonebook value = owner ID + home DID, deletes write empty values, data in categories 3/4.
+*2026-12-10: access granted; superseded by D28. Checked against their code:
+categories 3/4 match, but their phonebook field is `did` (ours `homeDid`) and our deletes write a tombstone
+envelope, not an empty value (`notes/tandem.md`, section 4).*
 
 **D19. Webconsole: TA first, then MongoDB; a TA error stops the request.** Why: before, TA errors
 were only logged and the UI said "created". Now the user sees the error, and MongoDB is not
@@ -100,14 +103,14 @@ into `NFs/udr` and `webconsole`, then commit. Check with
 `git ls-tree -r <release> | awk '$2=="commit"'` against `git submodule status`.
 Not done: patch upstream's tests or configs to fit older NFs.
 
-**D24. Known limit: the UDR phonebook cache after delete + re-create (until phase 8).**
+**D24. Known limit: the UDR phonebook cache after delete + re-create (until phase 9).**
 If the webconsole deletes a SUPI and creates it again (new owner) while the UDR still caches the old
 owner (up to `phonebookCacheTtl`, default 30 s): reads give 404 DATA_NOT_FOUND (tombstones), PATCH (e.g.
 SQN) fails (the upstream handler answers 500 MODIFY_NOT_ALLOWED,
 `processor/authentication_data_document.go:31-36`), and PUT writes into the old, dead owner (lost). A plain delete only gives 404s.
 Why accepted: operator action, bounded by the TTL; the real fix is push invalidation
-(`subscribe_value_updates`, phase 8). Not done: a retry-on-404 or uncached writes: they cost a TA
-read per request and still miss PUTs and empty lists. Lower the TTL if this matters before phase 8.
+(`subscribe_value_updates`, phase 9). Not done: a retry-on-404 or uncached writes: they cost a TA
+read per request and still miss PUTs and empty lists. Lower the TTL if this matters before phase 9.
 
 **D25. The connector honours the collation strength the handler passes.**
 `GetManyFromDBWithArg`: `COLLATION_STRENGTH_DEFAULT` = exact, `COLLATION_STRENGTH_IGNORE_CASE` =
@@ -130,3 +133,24 @@ Not done: fix upstream bugs in handlers (204 after a failed PUT; SmData PATCH mi
 stored live record (same type, JSON-equal). Why: every TA write is a permanent audit-log entry, and every
 writer (UDR PUT/PATCH, webconsole save, phonebook) goes through `tastore`, so the rule lives there once.
 Legacy (pre-envelope) values are rewritten once. Numbers are compared as text (`1` ≠ `1.0` → write).
+
+**D28. `tasdk` is an independent implementation, separate from TANDEM's `sdr/free5gc-ta` (final).**
+Decided by the user 2026-12-10, after reading the fork. `sdr/free5gc-ta` is TANDEM's implementation, not
+ours. `tasdk` is a restructuring of the TA integration in free5gc. It does not build on, merge with, or
+stay data-compatible with `taclient`. Consequences:
+- The value format (envelope, tombstones) and the phonebook field `homeDid` stay. Our TA deployments and
+  TANDEM's are separate; nobody points both cores at one TA.
+- Phase 9 (mTLS, home DIDs; phase 8 until D29) is our own work against the TA's contract (`trust-anchor/docs/mtls-clients.md`,
+  `docs/free5gc-ta-tandem-integration.md`). `taclient` is a reference to read, not a dependency.
+  Copying its code needs the user's OK (other people's private code).
+- Facts about their fork stay in `notes/tandem.md`, for reference only.
+
+**D29. The end-to-end proof is a container lab, not `test.sh` (2026-12-10, user decision).**
+gNB and UE run as containers (UERANSIM first), next to the core and the TA on Docker networks, built on
+upstream `free5gc-compose` pinned at `887b9a1` and never edited; our changes live in `docker/` in the fork
+as an `include` + override (PLAN.md phase 8). Why: `test.sh` builds its own network namespaces and runs the
+gNB and UE inside the Go test, so it is not the deployment we want to prove; its data path also depends on
+host state (gtp5g build, leftover `upfgtp` links). The core against the real TA is already shown in-process
+(third TestRegistration run). Consequences: phase 8 = container lab, mTLS moves to phase 9; `test.sh` and the
+TA seeding in `test/` stay usable but are not a gate. Note: the containers still use namespaces (Docker
+creates them), and the UPF still needs gtp5g on the host kernel.
