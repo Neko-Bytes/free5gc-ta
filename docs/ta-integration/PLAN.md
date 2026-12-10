@@ -146,14 +146,19 @@ folder. A service with the same name merges: `image`, `command` are replaced, a 
 container path replaces the base mount, a new service is added. Do not use `-f base -f ours` instead:
 then all relative paths resolve from the base folder, and our config mount silently points to theirs.
 
-- [ ] 8a. Host and base stack, unchanged upstream: `free5gc-compose` at `887b9a1`, `docker compose up`,
+- [ ] 8a. Host and base stack, unchanged upstream: `free5gc-compose` at `887b9a1` (checked out
+      2026-12-10), `docker compose up`,
       subscriber in the upstream webui, UERANSIM UE registers, `ping -I uesimtun0` works.
       Proves the host (Docker without sudo, `sctp`, `gtp5g` version for the v4.2.3 UPF) before our changes.
-- [ ] 8b. Images from our fork: `docker/Dockerfile.udr`, `Dockerfile.webui` (multi-stage; build context =
+      Blocked on the user: Docker needs sudo here (`permission denied` on the socket). Also pin
+      `ueransim` (`:latest`) by digest once pulled.
+- [ ] 8b. **Written, not built** (`docker/Dockerfile`, targets `udr`, `webui`). Images from our fork: `docker/Dockerfile.udr`, `Dockerfile.webui` (multi-stage; build context =
       free5gc root, because of the `replace => ../../tasdk` lines; runtime layout as in free5gc-compose
       `nf_udr/Dockerfile`: binary in `/free5gc`, configs in `/free5gc/config`). Check: the UDR start
-      banner shows our commit.
-- [ ] 8c. `docker/compose.yaml`: include the base; override `free5gc-udr` and the webui (image + config);
+      banner shows our commit. Done as: upstream image v4.2.3 as base, our binary on top; webui also gets
+      our frontend (yarn build), because the fork changed it (webconsole `c5abd69`). Build context = the
+      NF folder plus a named context `tasdk` (not the whole free5gc tree).
+- [x] 8c. `docker/compose.yaml` (merge checked with `docker compose config`, LOG.md 2026-12-10): include the base; override `free5gc-udr` and the webui (image + config);
       `config/udrcfg.yaml` = the free5gc-compose file with `dbConnectorType: trust-anchor` and the
       `trustAnchor` section. Check with `docker compose config`: our images, our config mounts, the
       other NFs unchanged. MongoDB stays (PCF and CHF read flow rules, QoS flows and charging data from it).
@@ -164,9 +169,9 @@ then all relative paths resolve from the base folder, and our config mount silen
       before its NRF registration.
 - [ ] 8e. End to end: provision the UE's subscriber through our webui (→ `provision` → TA, plus MongoDB
       for PCF/CHF); UERANSIM UE registers, PDU session, `ping -I uesimtun0`. Evidence: UDR log with every
-      Nudr call answered from the TA; LOG.md entry. Then delete the subscriber in the webui and check
-      that a new registration fails with `USER_NOT_FOUND`.
-- [ ] 8f. Docs: `docs/ta-integration/container-lab.md` (start, stop, reset the TA data, known limits);
+      Nudr call answered from the TA; LOG.md entry. Then delete the subscriber in the webui, wait 30 s
+      (UDR phonebook cache, D24) and check that a new registration is rejected.
+- [ ] 8f. Docs (first version written; finish after 8e): `docs/ta-integration/container-lab.md` (start, stop, reset the TA data, known limits);
       link from `README.md` and `howto.md`.
 
 Open in this phase (decide while doing it):

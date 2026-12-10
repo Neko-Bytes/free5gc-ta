@@ -23,6 +23,7 @@ instead of MongoDB. It is written for learning: short sentences, one idea at a t
 | [howto.md](howto.md) | how to run the tests, start the TA, switch UDR to tasdk |
 | [decisions.md](decisions.md) | why something was built this way and not another way |
 | [PLAN.md](PLAN.md) | the phases, what is done and what is next |
+| [container-lab.md](container-lab.md) | core + TA + gNB/UE in Docker (phase 8) |
 | [LOG.md](LOG.md) | a diary: what was done when, what was tested, what went wrong |
 
 ## Reading order for a beginner

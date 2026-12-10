@@ -1,0 +1,59 @@
+# Container lab (PLAN.md phase 8, decisions D29): upstream free5gc-compose, unchanged, plus our UDR and
+# webui on the trust anchor (TA). Needs, next to this repo:
+#   ../free5gc-compose at 887b9a1 (images v4.2.3 = our submodules)
+#   the TA's compose project running (network trust-anchor_monitoring, service trust-anchor)
+# Run from this folder: docker compose up -d   (docs/ta-integration/container-lab.md)
+#
+# How the merge works: include loads the base file; its relative paths stay relative to its own folder.
+# A service named here merges into the base service of the same name: image, build, command are replaced,
+# a volume with the same container path replaces the base mount, networks are added.
+# Do not use "docker compose -f base -f this" instead: all relative paths would resolve from the base folder.
+
+name: tasdk-lab # project name; network tasdk-lab_privnet (bridge br-free5gc, as upstream)
+
+include:
+  - path: ../../free5gc-compose/docker-compose.yaml
+
+services:
+  free5gc-udr:
+    image: tasdk-lab/udr:dev
+    pull_policy: build # rebuild on every "up": the image is our working tree
+    build:
+      context: ../NFs/udr
+      dockerfile: ../../docker/Dockerfile # relative to the context
+      target: udr
+      additional_contexts:
+        tasdk: ../tasdk
+      args:
+        SRC: NFs/udr
+        MAIN: ./cmd
+        BIN: udr
+        COMMIT_HASH: ${UDR_COMMIT:-dev}
+    volumes:
+      - ./config/udrcfg.yaml:/free5gc/config/udrcfg.yaml
+    networks:
+      ta: {}
+
+  free5gc-webui:
+    image: tasdk-lab/webui:dev
+    pull_policy: build
+    build:
+      context: ../webconsole
+      dockerfile: ../docker/Dockerfile
+      target: webui
+      additional_contexts:
+        tasdk: ../tasdk
+      args:
+        SRC: webconsole
+        MAIN: ./server.go
+        BIN: webui
+        COMMIT_HASH: ${WEBUI_COMMIT:-dev}
+    volumes:
+      - ./config/webuicfg.yaml:/free5gc/config/webuicfg.yaml
+    networks:
+      ta: {}
+
+networks:
+  ta:
+    name: trust-anchor_monitoring
+    external: true

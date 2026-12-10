@@ -1,0 +1,8 @@
+# Applies to the main build context (NFs/udr or webconsole): keep it small and free of local build output.
+.git
+bin
+log
+*.log
+public
+frontend/node_modules
+frontend/build

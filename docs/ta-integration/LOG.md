@@ -336,3 +336,18 @@ webconsole with an unchanged copy of `config/webuicfg.yaml`. Login `admin`/`free
 - PLAN.md: phase 7 closed (TestRegistration as gate dropped, D29); phase 8 container lab (8a-8f);
   mTLS renumbered to phase 9 (forward references in decisions.md and tasdk.md updated; older LOG
   entries keep "phase 8" as written).
+
+## 2026-12-10 — Phase 8: lab files written (8b, 8c)
+
+- `~/dfki/free5gc-compose` checked out at `887b9a1` (images v4.2.3).
+- `docker/compose.yaml`: `include` of free5gc-compose + overrides for `free5gc-udr`, `free5gc-webui`
+  (our image, `build`, our config, extra network `trust-anchor_monitoring`); project name `tasdk-lab`.
+  `docker compose config`: our two images and config mounts; UDR keeps its `udr.free5gc.org` alias on
+  `privnet`; the other services keep upstream images v4.2.3 and their own config paths.
+- `docker/Dockerfile`: upstream `free5gc/udr|webui:v4.2.3` as base, only our binary (and the webui's
+  frontend) on top. Same idea as TANDEM's `free5gc-ta/images/Dockerfile` (`650a06b`, read only, nothing
+  copied); differences: our webui frontend is rebuilt (the fork changed it), and the build context is the
+  NF folder plus a named context `tasdk` instead of a `git archive` of committed files.
+- `docker/config/*.yaml`: free5gc-compose's files + `[TA LAB]` lines (`trustAnchor.addr: trust-anchor:9000`).
+- Not built, not run: the Docker socket needs sudo for this user (8a blocked on the user).
+- Docs: `container-lab.md`, linked from `README.md`.
