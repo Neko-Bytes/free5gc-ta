@@ -35,6 +35,7 @@ import (
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
+	"github.com/free5gc/util/mongoapi"
 )
 
 var (
@@ -216,7 +217,9 @@ func (c *Connector) GetDataFromDB(coll string, filter bson.M) (map[string]interf
 	return out, nil
 }
 
-// GetDataFromDBWithArg ignores strength (a MongoDB collation setting).
+// GetDataFromDBWithArg reads one record. strength (a MongoDB collation) changes nothing
+// here: the record is found by its key, and the key is built from the filter's key
+// parameters (ueId, servingPlmnId, ...), which have one canonical spelling.
 func (c *Connector) GetDataFromDBWithArg(coll string, filter bson.M, _ int) (
 	map[string]interface{}, *models.ProblemDetails,
 ) {
@@ -315,9 +318,30 @@ func (c *Connector) DeleteDataFromDB(coll string, filter bson.M) {
 	}
 }
 
-// GetManyFromDB lists the records of a collection that match the filter.
+// GetManyFromDB lists the records of a collection that match the filter, comparing
+// strings exactly (MongoDB's default collation).
 // Like MongoDB, an unknown subscriber gives an empty list, not an error.
 func (c *Connector) GetManyFromDB(coll string, filter bson.M) ([]map[string]interface{}, error) {
+	return c.getMany(coll, filter, false)
+}
+
+// GetManyFromDBWithArg is GetManyFromDB with a MongoDB collation strength. Supported:
+// COLLATION_STRENGTH_DEFAULT (exact) and COLLATION_STRENGTH_IGNORE_CASE (the one UDR's
+// handlers use). Any other strength is an error, never silently ignored.
+func (c *Connector) GetManyFromDBWithArg(coll string, filter bson.M, strength int) (
+	[]map[string]interface{}, error,
+) {
+	switch strength {
+	case mongoapi.COLLATION_STRENGTH_DEFAULT:
+		return c.getMany(coll, filter, false)
+	case mongoapi.COLLATION_STRENGTH_IGNORE_CASE:
+		return c.getMany(coll, filter, true)
+	default:
+		return nil, fmt.Errorf("%w: %s: collation strength %d", ErrNotSupported, coll, strength)
+	}
+}
+
+func (c *Connector) getMany(coll string, filter bson.M, foldCase bool) ([]map[string]interface{}, error) {
 	ctx := opCtx()
 	out := []map[string]interface{}{} // empty, not nil: callers compare with []map{}
 	t, err := c.resolve(ctx, coll, filter)
@@ -353,7 +377,7 @@ func (c *Connector) GetManyFromDB(coll string, filter bson.M) ([]map[string]inte
 		if err := json.Unmarshal(records[name], &rec); err != nil {
 			return nil, fmt.Errorf("tasdkdb: %s %s is not a JSON object: %w", coll, name, err)
 		}
-		ok, err := matches(rec, filter, skip)
+		ok, err := matches(rec, filter, skip, foldCase)
 		if err != nil {
 			return nil, fmt.Errorf("tasdkdb: %s: %w", coll, err)
 		}

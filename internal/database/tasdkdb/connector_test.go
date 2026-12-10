@@ -15,6 +15,7 @@ import (
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/tastore"
 	"github.com/free5gc/openapi/models"
+	"github.com/free5gc/util/mongoapi"
 )
 
 const (
@@ -213,6 +214,30 @@ func TestGetManySmDataFiltersLikeMongo(t *testing.T) {
 	filter["singleNssai.sst"] = int32(2)
 	if got, _ := c.GetManyFromDB(smDataColl, filter); len(got) != 0 {
 		t.Errorf("sst 2: got %v, want none", got)
+	}
+}
+
+// The SMF asks with the SD in lowercase, the webconsole stores it in uppercase (seen in
+// TestRegistration). Upstream asks MongoDB with COLLATION_STRENGTH_IGNORE_CASE.
+func TestGetManySmDataIgnoreCase(t *testing.T) {
+	c, b := newTestConnector(t)
+	b.SetRaw(ueLoc(schema.CatSubscriptionData, "smData_20893/1-FEDCBA"),
+		[]byte(`{"singleNssai":{"sst":1,"sd":"FEDCBA"},"dnnConfigurations":{"internet":{}}}`))
+	filter := bson.M{"ueId": ue, "servingPlmnId": "20893", "singleNssai.sst": int32(1), "singleNssai.sd": "fedcba"}
+
+	got, err := c.GetManyFromDBWithArg(smDataColl, filter, mongoapi.COLLATION_STRENGTH_IGNORE_CASE)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("ignore case: got %v (err %v), want 1 record", got, err)
+	}
+	if got, err := c.GetManyFromDBWithArg(smDataColl, filter, mongoapi.COLLATION_STRENGTH_DEFAULT); err != nil || len(got) != 0 {
+		t.Errorf("default collation: got %v (err %v), want none (exact compare)", got, err)
+	}
+	if got, err := c.GetManyFromDB(smDataColl, filter); err != nil || len(got) != 0 {
+		t.Errorf("GetManyFromDB: got %v (err %v), want none (exact compare)", got, err)
+	}
+	_, err = c.GetManyFromDBWithArg(smDataColl, filter, mongoapi.COLLATION_STRENGTH_IGNORE_DIACRITICS_AND_CASE)
+	if !errors.Is(err, ErrNotSupported) {
+		t.Errorf("unsupported strength: err %v, want ErrNotSupported", err)
 	}
 }
 

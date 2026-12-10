@@ -16,12 +16,12 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/udr/internal/logger"
-	// [MONGO REMOVED] "github.com/free5gc/util/mongoapi"
+	"github.com/free5gc/util/mongoapi"
 )
 
 func (p *Processor) QuerySmfRegListProcedure(c *gin.Context, collName string, ueId string) {
 	filter := bson.M{"ueId": ueId}
-	smfRegList, err := p.GetManyFromDB(collName, filter)
+	smfRegList, err := p.GetManyFromDBWithArg(collName, filter, mongoapi.COLLATION_STRENGTH_IGNORE_CASE)
 	if err != nil {
 		logger.DataRepoLog.Errorf("QuerySmfRegListProcedure err: %+v", err)
 		c.JSON(http.StatusOK, nil)

@@ -30,6 +30,9 @@ type DbConnector interface {
 	DeleteDataFromDB(collName string, filter bson.M)
 	PutDataToDB(collName string, filter bson.M, data map[string]interface{}) (bool, error)
 	GetManyFromDB(collName string, filter bson.M) ([]map[string]interface{}, error)
+	// GetManyFromDBWithArg is GetManyFromDB with a collation strength
+	// (mongoapi.COLLATION_STRENGTH_*), as upstream passes to mongoapi.RestfulAPIGetMany.
+	GetManyFromDBWithArg(collName string, filter bson.M, strength int) ([]map[string]interface{}, error)
 	DeleteOwnerFromDB(ueId string) error
 }
 

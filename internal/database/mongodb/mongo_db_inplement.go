@@ -91,6 +91,12 @@ func (m MongoDbConnector) GetManyFromDB(collName string, filter bson.M) ([]map[s
 	return mongoapi.RestfulAPIGetMany(collName, filter)
 }
 
+func (m MongoDbConnector) GetManyFromDBWithArg(collName string, filter bson.M, strength int) (
+	[]map[string]interface{}, error,
+) {
+	return mongoapi.RestfulAPIGetMany(collName, filter, strength)
+}
+
 func (m MongoDbConnector) DeleteOwnerFromDB(ueId string) error {
 	return nil
 }

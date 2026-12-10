@@ -22,7 +22,7 @@ import (
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
 	"github.com/free5gc/util/metrics/sbi"
-	// [MONGO REMOVED] "github.com/free5gc/util/mongoapi"
+	"github.com/free5gc/util/mongoapi"
 )
 
 func (p *Processor) QueryProvisionedDataProcedure(c *gin.Context, ueId string, servingPlmnId string,
@@ -99,8 +99,8 @@ func (p *Processor) QueryProvisionedDataProcedure(c *gin.Context, ueId string, s
 
 	collName = "subscriptionData.provisionedData.smData"
 	filter = bson.M{"ueId": ueId, "servingPlmnId": servingPlmnId}
-	// [MONGO REMOVED] sessionManagementSubscriptionDatas, err := mongoapi.RestfulAPIGetMany(collName, filter, 0)
-	sessionManagementSubscriptionDatas, err := p.GetManyFromDB(collName, filter)
+	sessionManagementSubscriptionDatas, err := p.GetManyFromDBWithArg(
+		collName, filter, mongoapi.COLLATION_STRENGTH_IGNORE_CASE)
 	if err != nil {
 		logger.DataRepoLog.Errorf("QueryProvisionedDataProcedure get sessionManagementSubscriptionDatas err: %+v", err)
 		problemDetails := openapi.ProblemDetailsSystemFailure(err.Error())

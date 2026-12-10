@@ -26,6 +26,7 @@ func TestMatches(t *testing.T) {
 		{"empty filter", bson.M{}, true},
 		{"equal string", bson.M{"dnn": "internet"}, true},
 		{"unequal string", bson.M{"dnn": "ims"}, false},
+		{"case differs, exact compare", bson.M{"singleNssai.sd": "010203", "dnn": "Internet"}, false},
 		{"missing field", bson.M{"gpsi": "x"}, false},
 		{"nested number vs int32", bson.M{"singleNssai.sst": int32(1)}, true},
 		{"nested number mismatch", bson.M{"singleNssai.sst": int32(2)}, false},
@@ -45,7 +46,7 @@ func TestMatches(t *testing.T) {
 	skip := map[string]bool{"ueId": true}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := matches(rec, tc.filter, skip)
+			got, err := matches(rec, tc.filter, skip, false)
 			if err != nil {
 				t.Fatalf("matches: %v", err)
 			}
@@ -65,8 +66,34 @@ func TestMatchesRejectsUnknownOperators(t *testing.T) {
 		{"n": bson.M{"$exists": "yes"}},
 		{"n": bson.M{"$in": "not a list"}},
 	} {
-		if _, err := matches(rec, f, nil); err == nil {
+		if _, err := matches(rec, f, nil, false); err == nil {
 			t.Errorf("matches(%v): no error, want one (never ignore a filter silently)", f)
 		}
+	}
+}
+
+func TestMatchesFoldCase(t *testing.T) {
+	rec := map[string]interface{}{
+		"supis":       []interface{}{"imsi-1"},
+		"singleNssai": map[string]interface{}{"sst": float64(1), "sd": "FEDCBA"},
+	}
+	for _, tc := range []struct {
+		name   string
+		filter bson.M
+		want   bool
+	}{
+		{"field", bson.M{"singleNssai.sd": "fedcba"}, true},
+		{"inside $or", bson.M{"$or": []bson.M{{"singleNssai.sd": "fedcba"}}}, true},
+		{"inside $in", bson.M{"singleNssai.sd": bson.M{"$in": []string{"010203", "fedcba"}}}, true},
+		{"array element", bson.M{"supis": "IMSI-1"}, true},
+		{"still unequal", bson.M{"singleNssai.sd": "fedcbb"}, false},
+		{"number", bson.M{"singleNssai.sst": int32(1)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := matches(rec, tc.filter, nil, true)
+			if err != nil || got != tc.want {
+				t.Errorf("matches(%v, foldCase) = %v (err %v), want %v", tc.filter, got, err, tc.want)
+			}
+		})
 	}
 }

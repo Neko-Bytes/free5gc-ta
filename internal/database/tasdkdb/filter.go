@@ -25,7 +25,11 @@ import (
 //
 // skip lists top-level fields that are already handled by owner and key selection
 // (e.g. "ueId"); records written by the webconsole do not contain them.
-func matches(record map[string]interface{}, filter bson.M, skip map[string]bool) (bool, error) {
+//
+// foldCase compares strings without case, like MongoDB's collation strength 2
+// (mongoapi.COLLATION_STRENGTH_IGNORE_CASE). Example: a slice SD is hex, and
+// "fedcba" must match a stored "FEDCBA".
+func matches(record map[string]interface{}, filter bson.M, skip map[string]bool, foldCase bool) (bool, error) {
 	for field, cond := range filter {
 		if skip[field] {
 			continue
@@ -34,14 +38,14 @@ func matches(record map[string]interface{}, filter bson.M, skip map[string]bool)
 		var err error
 		switch field {
 		case "$and":
-			ok, err = matchAll(record, cond, true)
+			ok, err = matchAll(record, cond, true, foldCase)
 		case "$or":
-			ok, err = matchAll(record, cond, false)
+			ok, err = matchAll(record, cond, false, foldCase)
 		default:
 			if strings.HasPrefix(field, "$") {
 				return false, fmt.Errorf("unsupported filter operator %q", field)
 			}
-			ok, err = matchField(record, field, cond)
+			ok, err = matchField(record, field, cond, foldCase)
 		}
 		if err != nil || !ok {
 			return false, err
@@ -51,13 +55,13 @@ func matches(record map[string]interface{}, filter bson.M, skip map[string]bool)
 }
 
 // matchAll handles $and (all=true) and $or (all=false).
-func matchAll(record map[string]interface{}, cond interface{}, all bool) (bool, error) {
+func matchAll(record map[string]interface{}, cond interface{}, all, foldCase bool) (bool, error) {
 	subs, err := toFilters(cond)
 	if err != nil {
 		return false, err
 	}
 	for _, sub := range subs {
-		ok, err := matches(record, sub, nil)
+		ok, err := matches(record, sub, nil, foldCase)
 		if err != nil {
 			return false, err
 		}
@@ -90,7 +94,7 @@ func toFilters(cond interface{}) ([]bson.M, error) {
 	}
 }
 
-func matchField(record map[string]interface{}, path string, cond interface{}) (bool, error) {
+func matchField(record map[string]interface{}, path string, cond interface{}, foldCase bool) (bool, error) {
 	value, present := lookupPath(record, path)
 
 	if ops, isOps := cond.(bson.M); isOps {
@@ -114,7 +118,7 @@ func matchField(record map[string]interface{}, path string, cond interface{}) (b
 				}
 				found := false
 				for i := 0; i < list.Len() && !found; i++ {
-					found = equalOrContains(value, list.Index(i).Interface())
+					found = equalOrContains(value, list.Index(i).Interface(), foldCase)
 				}
 				if !found {
 					return false, nil
@@ -126,7 +130,7 @@ func matchField(record map[string]interface{}, path string, cond interface{}) (b
 		return true, nil
 	}
 
-	return present && equalOrContains(value, cond), nil
+	return present && equalOrContains(value, cond, foldCase), nil
 }
 
 // lookupPath follows "a.b.c" into nested maps.
@@ -148,10 +152,10 @@ func lookupPath(record map[string]interface{}, path string) (interface{}, bool) 
 // equalOrContains compares a record value (decoded from JSON: string, float64, bool,
 // []interface{}, map) with a filter value (Go types: string, int32, ...). Numbers and
 // strings are compared by their printed form, so float64(1) equals int32(1).
-func equalOrContains(value, want interface{}) bool {
+func equalOrContains(value, want interface{}, foldCase bool) bool {
 	if arr, ok := value.([]interface{}); ok {
 		for _, e := range arr {
-			if equalOrContains(e, want) {
+			if equalOrContains(e, want, foldCase) {
 				return true
 			}
 		}
@@ -160,6 +164,9 @@ func equalOrContains(value, want interface{}) bool {
 	switch value.(type) {
 	case map[string]interface{}:
 		return false
+	}
+	if foldCase {
+		return strings.EqualFold(fmt.Sprint(value), fmt.Sprint(want))
 	}
 	return fmt.Sprint(value) == fmt.Sprint(want)
 }
