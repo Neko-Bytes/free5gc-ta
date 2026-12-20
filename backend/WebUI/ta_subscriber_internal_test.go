@@ -3,6 +3,7 @@ package WebUI
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,18 +25,20 @@ const (
 	testPlmn = "20893"
 )
 
-// fakeOwners hands out owner IDs like the TA's AddOwner.
+// fakeOwners hands out owners with home DIDs like provision.HomeDIDs.
 type fakeOwners struct {
 	mu   sync.Mutex
 	next uint64
 }
 
-func (f *fakeOwners) AddOwner(context.Context) (uint64, error) {
+func (f *fakeOwners) NewOwner(context.Context) (uint64, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.next++
-	return 100 + f.next, nil
+	return 100 + f.next, fmt.Sprintf("did:web:test:ue:%032x", 100+f.next), nil
 }
+
+func (f *fakeOwners) Retire(context.Context, string) error { return nil }
 
 // useTestTA connects the handlers to an in-memory TA for one test.
 func useTestTA(t *testing.T) (*tastore.MemBackend, *tastore.Store) {

@@ -851,8 +851,7 @@ func GetSubscribers(c *gin.Context) {
 	}
 	subsList := taRowsForTenant(rows, isAdmin, userTenantId)
 
-	// [MONGO REMOVED] MongoDB rows of subscribers that are not in the TA (decisions D37;
-	// copy them once with "webconsole --migrate-mongo-to-ta"). Was:
+	// [MONGO REMOVED] MongoDB rows of subscribers that are not in the TA (decisions D37). Was:
 	// amDataList, err := mongoapi.RestfulAPIGetMany(amDataColl, bson.M{})
 	// for _, amData := range amDataList {
 	// 	ueId := amData["ueId"]
@@ -920,8 +919,7 @@ func GetSubscriberByID(c *gin.Context) {
 		return
 	}
 	// [MONGO REMOVED] MongoDB fallback for subscribers that are not in the TA (decisions D37).
-	// The core reads only the TA, so such a subscriber cannot register anyway; copy it
-	// once with "webconsole --migrate-mongo-to-ta" instead.
+	// The core reads only the TA, so such a subscriber cannot register anyway.
 	// mongoData, err := mongoSubsData(ueId, servingPlmnId)
 	c.JSON(http.StatusNotFound, gin.H{"cause": "subscriber not found"})
 }

@@ -6,8 +6,7 @@ package WebUI
 // The TA is the only store of subscriber data (decisions D34-D37): the MongoDB writes
 // and reads of subscriber data are commented out ([MONGO REMOVED]). MongoDB keeps the
 // webconsole's management data (users, tenants, profiles) and PCF's per-session
-// charging rows. Old MongoDB-only subscribers are copied once by the migration
-// (ta_migrate.go, "webconsole --migrate-mongo-to-ta").
+// charging rows.
 
 import (
 	"context"

@@ -34,8 +34,10 @@ func taSection(t *testing.T, extra string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fmt.Sprintf("trustAnchor: {addr: trust-anchor:9443, keyFile: %s, "+
-		"did: did:web:dids.core.tandem.lab, taDid: %s%s}\n", path, taconn.DIDKey(pub), extra)
+	// The enrollment key is just another Ed25519 key; the same file serves the test.
+	return fmt.Sprintf("trustAnchor: {addr: trust-anchor:9443, keyFile: %[1]s, enrollmentKeyFile: %[1]s, "+
+		"did: did:web:dids.core.tandem.lab, taDid: %[2]s, didService: http://did-service:8080%[3]s}\n",
+		path, taconn.DIDKey(pub), extra)
 }
 
 const baseConfig = `
@@ -64,6 +66,8 @@ func TestValidate(t *testing.T) {
 		"negative callTimeout":      {ta: ", callTimeout: -1s", wantErr: "negative"},
 		"no trustAnchor":            {noTA: true, wantErr: "trustAnchor.addr is required"},
 		"no key file":               {ta: ", keyFile: ''", wantErr: "keyFile"},
+		"no DID service":            {ta: ", didService: ''", wantErr: "didService"},
+		"no enrollment key":         {ta: ", enrollmentKeyFile: /nope.pem", wantErr: "enrollmentKeyFile"},
 		"mongodb missing (crashed)": {drop: "mongodb:", wantErr: "ongodb"},
 	}
 	for name, tc := range tests {

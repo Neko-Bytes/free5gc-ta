@@ -66,6 +66,11 @@ type TrustAnchorConfig struct {
 	Addr string `yaml:"addr" valid:"optional"`
 	// keyFile, did, taDid: the webconsole's key and the core's DID (TA doc "The core's DID").
 	taconn.MTLSConfig `yaml:",inline" valid:"optional"`
+	// DIDService is the internal API of the TA's DID service, e.g. "http://did-service:8080".
+	DIDService string `yaml:"didService" valid:"optional"`
+	// EnrollmentKeyFile is the core enrollment key (PKCS#8 PEM): one add_owner per new
+	// subscriber, as its home DID (TA doc "The core enrollment key").
+	EnrollmentKeyFile string `yaml:"enrollmentKeyFile" valid:"optional"`
 	// CallTimeout limits each TA call, e.g. "2s". Default 2s.
 	CallTimeout time.Duration `yaml:"callTimeout" valid:"optional"`
 }
@@ -79,6 +84,12 @@ func (c *Configuration) validate() (bool, error) {
 	}
 	if _, err := c.TrustAnchor.Auth(); err != nil {
 		return false, fmt.Errorf("trustAnchor: %w", err)
+	}
+	if c.TrustAnchor.DIDService == "" {
+		return false, fmt.Errorf("trustAnchor.didService is required: new subscribers get a home DID there")
+	}
+	if _, err := taconn.LoadKeyFile(c.TrustAnchor.EnrollmentKeyFile); err != nil {
+		return false, fmt.Errorf("trustAnchor.enrollmentKeyFile: %w", err)
 	}
 	if c.TrustAnchor.CallTimeout < 0 {
 		return false, fmt.Errorf("trustAnchor.callTimeout must not be negative")
