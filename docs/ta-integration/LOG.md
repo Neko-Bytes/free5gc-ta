@@ -543,3 +543,22 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
   - Delete through the webui: 204; DID service deleted the home DID, TA refresh "gone". 31 s later (phonebook
     cache, D24) the UE was rejected: UDR 404 on authentication-subscription (UE log: `CONGESTION`, AMF behaviour).
 - Not run: the webui frontend by hand; PDU session 2; CHF charging rows.
+
+## 2026-12-20 — Phase 9.6: phonebook watch (D24 fixed), revoked key latch
+
+- `taconn.Conn.WatchCategory`: one `subscribe_value_updates` stream (contract in the TA proto: writes after the
+  subscription, best effort, `access_lost` last). `Conn` latches after the first UNAUTHENTICATED and refuses later
+  calls itself (TA doc "Timing": no retry with a revoked key).
+- `directory.Watch` / `StartWatch`: forget each written `ue-map/<SUPI>` at once; drop the whole cache when a
+  stream starts and ends; subscribe again after the retry interval; stop on unauthenticated, invalid argument or
+  config. UDR (`tasdkdb.Connector`) and PCF (`tadata`) start it after connect and stop it in `Close`; errors go to
+  `[tasdk] phonebook watch:` warnings. TTL kept as a guard.
+- Container lab (UDR, PCF rebuilt): no watch warning at start. Create (webui API), registration, PDU session 1,
+  ping; delete; the same UE registered **1 s after the delete** was rejected (UDR 404 on
+  authentication-subscription). Before: about 30 s (9.7 run).
+- Second run with a body whose slice 112233 data uses DNN `internet` (also in the SM policy data): PDU sessions 1
+  and 2 up (`uesimtun0`, `uesimtun1`), ping through session 2 3/3. The 9.7 failure of session 2 was the scratch
+  data, as suspected.
+- Checks: tasdk gofmt, vet, `go test -race ./...`, golangci-lint 0; UDR, PCF build, vet, race tests, lint 0
+  (`tasdkdb`, `pkg`; `tadata`, `pkg`).
+- Not tested: an actual key revocation in the lab; a stream that the TA closes (only in the unit test).

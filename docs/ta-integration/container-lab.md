@@ -93,8 +93,8 @@ Checks that prove the TA path (done 2026-12-10):
   Same for `free5gc-pcf` and `free5gc-webui` (`[TA] connected`).
 - A subscriber created in our webui has **no** document in MongoDB, yet PCF writes per-session charging
   rows for it (`policyData.ues.chargingData` with `ratingGroup`): their quota and method come from the TA.
-- After DELETE in the webui and 30 s (phonebook cache, D24), a new registration is rejected: UDR answers
-  404 to the authentication-subscription query. The DID service logs `deleted <home DID>`.
+- After DELETE in the webui, a new registration is rejected at once (UDR's phonebook watch, D24): UDR
+  answers 404 to the authentication-subscription query. The DID service logs `deleted <home DID>`.
 
 ## Known limits
 
@@ -102,8 +102,8 @@ Checks that prove the TA path (done 2026-12-10):
   `127.0.0.1` reach it (TA doc). The private keys in `generated/keys/` are lab keys.
 - A key that is not in the core's DID document: the NF keeps retrying with "server preface: EOF"; the TA
   log names the reason (`certificate key is not an authentication key`).
-- After deleting a subscriber, UDR may still find the old owner for up to 30 s (phonebook cache,
-  decisions D24). Wait before testing "deleted subscriber is rejected".
+- UDR and PCF forget a deleted subscriber at once through the TA's notifications. If that stream is down
+  (log `[tasdk] phonebook watch: ...`), they may still use the old owner for up to 30 s (D24).
 - The TA keeps every owner forever: re-provisioning the same SUPI creates a new owner each time.
 - A rejected registration shows cause `CONGESTION` in the UE log: the AMF sends this cause for every
   AUSF error, also for "unknown subscriber" (`NFs/amf/internal/gmm/handler.go:1711-1712`, upstream code).

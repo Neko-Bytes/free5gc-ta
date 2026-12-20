@@ -33,6 +33,7 @@ type fakeTA struct {
 	blockReads  bool              // if set, Read waits until the client gives up
 	getMapErr   error             // if set, GetMap returns it
 	nextOwnerID uint64
+	watchKeys   []string // keys SubscribeValueUpdates reports
 }
 
 func newFakeTA() *fakeTA {
@@ -117,6 +118,27 @@ func (f *fakeTA) Read(ctx context.Context, req *pb.Read) (*pb.ReadResponse, erro
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return &pb.ReadResponse{Value: f.data[dataKey(l.GetOwnerId(), l.GetCategory(), l.GetKey())]}, nil
+}
+
+// SubscribeValueUpdates sends one notification per key in f.watchKeys, then ends the
+// stream (as the TA does when the subscriber falls behind).
+func (f *fakeTA) SubscribeValueUpdates(req *pb.SubscribeValues, stream pb.TrustAnchor_SubscribeValueUpdatesServer) error {
+	if _, err := f.caller(stream.Context()); err != nil {
+		return err
+	}
+	if err := stream.SendHeader(metadata.MD{}); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	keys := f.watchKeys
+	f.mu.Unlock()
+	for _, k := range keys {
+		l := &pb.Location{OwnerId: req.GetLocation().GetOwnerId(), Category: req.GetLocation().GetCategory(), Key: []byte(k)}
+		if err := stream.Send(&pb.ValueUpdateNotification{Location: l}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (f *fakeTA) Write(ctx context.Context, req *pb.Write) (*pb.Empty, error) {
@@ -397,5 +419,46 @@ func TestDialWithRetryOwnerCheck(t *testing.T) {
 				t.Errorf("retried %d times, want retry = %v", attempts, tc.wantRetry)
 			}
 		})
+	}
+}
+
+func TestWatchCategoryReportsWritesThenEnds(t *testing.T) {
+	f := newFakeTA()
+	f.watchKeys = []string{"ue-map/a", "ue-map/b"}
+	c := dialFake(t, f)
+	subscribed := false
+	var got []string
+	err := c.WatchCategory(context.Background(), 1, 0x10, func() { subscribed = true },
+		func(key string) { got = append(got, key) })
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v, want ErrUnavailable (stream closed by the TA)", err)
+	}
+	if !subscribed || len(got) != 2 || got[0] != "ue-map/a" || got[1] != "ue-map/b" {
+		t.Fatalf("subscribed = %v, keys = %v", subscribed, got)
+	}
+}
+
+// After UNAUTHENTICATED (a revoked key) the Conn makes no more calls with that key.
+func TestUnauthenticatedLatchesTheConn(t *testing.T) {
+	f := newFakeTA()
+	c := dialFake(t, f)
+	f.mu.Lock()
+	f.readErr = status.Error(codes.Unauthenticated, "no longer an authentication key")
+	f.mu.Unlock()
+	loc := Location{Owner: 1, Category: 3, Key: "k"}
+	if _, err := c.Read(context.Background(), loc); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("first read: %v, want ErrUnauthenticated", err)
+	}
+	f.mu.Lock()
+	f.readErr = nil
+	calls := len(f.lastCaller)
+	f.mu.Unlock()
+	if err := c.Write(context.Background(), loc, []byte("v")); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("write after revoke: %v, want ErrUnauthenticated", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.lastCaller) != calls {
+		t.Fatalf("the TA got %d more calls after the revoke, want 0", len(f.lastCaller)-calls)
 	}
 }

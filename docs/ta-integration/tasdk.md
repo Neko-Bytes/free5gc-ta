@@ -17,6 +17,9 @@ Read the packages from the bottom up, in this order.
 - **Main parts:**
   - `Config{Addr, Auth, CallTimeout}`, `Dial` (one attempt), `DialWithRetry` (keeps trying).
   - `Conn.Read`, `Write`, `ListCategory`, `AddOwner`, `OwnerID`, `TaID`, `Close`.
+  - `Conn.WatchCategory(owner, category, onSubscribed, onWrite)`: one `subscribe_value_updates` stream,
+    blocks until it ends (no deadline). `onSubscribed` runs when the TA accepted it (headers);
+    `onWrite` gets each written key. Stream closed by the TA = `ErrUnavailable`, `access_lost` = `ErrDenied`.
   - `Auth`: how the caller proves who it is.
     - `LegacyAuth{OwnerID: 1}`: sends the owner ID as `id-bin` metadata to the TA's plaintext listener.
     - `MTLSAuth{Key, DID, TADID}` (phase 9): TLS 1.3 to the TA's mTLS listener with a self-signed
@@ -32,6 +35,9 @@ Read the packages from the bottom up, in this order.
   - A missing key is not an error: `Read` returns empty bytes.
   - `Dial` checks at startup that the owner exists (`get_map`), so a wrong config fails early.
   - `DialWithRetry` does not retry `ErrUnauthenticated` or `ErrInvalidConfig`: waiting cannot fix them.
+  - After the first `UNAUTHENTICATED` answer a Conn refuses every later call itself, without asking the
+    TA (`revoked`). Why: the TA then no longer accepts the key (revoked), and a client must not retry
+    with it (`trust-anchor/docs/free5gc-ta-tandem-integration.md`, "Timing"). Restart with a valid key.
   - The owner check at startup (`establish`, a `GetMap`) retries only `ErrUnavailable`. Any other answer
     means the TA refused the owner and becomes `ErrUnauthenticated`. Why: the real TA answers an
     unknown caller with INTERNAL (`trust-anchor/src/api/rpc.rs`, `get_map`), and a wrong
@@ -98,6 +104,11 @@ Read the packages from the bottom up, in this order.
     webconsole's job.
   - Cache in RAM for 30 s (configurable). Why a limit: the webconsole runs in another process and
     may re-create a subscriber with a new owner.
+  - `Watch` / `StartWatch` (UDR and PCF run it after connect): follows the phonebook category in the TA
+    (`Conn.WatchCategory`) and forgets each written SUPI at once (D24). The whole cache is dropped when a
+    stream starts and when it ends (writes may be missed in between); a new stream after the retry
+    interval. Stops for good only on `ErrUnauthenticated`, `ErrInvalidArgument`, `ErrInvalidConfig`;
+    then the TTL is the only guard. The TTL stays anyway: the TA delivers on a best-effort basis.
   - `Remove` deletes first and forgets the cache entry after. A `Lookup` that was reading from the TA
     during a `Forget` does not cache its answer (counter `gen`), so a removed entry cannot come back.
   - Error texts never contain the SUPI: the phonebook key `ue-map/<SUPI>` that tastore and taconn

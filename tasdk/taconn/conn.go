@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -54,9 +56,9 @@ func (l Location) String() string {
 
 // Conn is a connection to one TA, acting as one owner.
 //
-// All fields are set once in Dial and never change afterwards. That is why a Conn is
-// safe for use by many goroutines at the same time without any mutex. The underlying
-// grpc.ClientConn reconnects by itself if the TCP connection drops.
+// All fields except revoked are set once in Dial and never change afterwards; revoked is
+// atomic. That is why a Conn is safe for use by many goroutines at the same time without
+// any mutex. The underlying grpc.ClientConn reconnects by itself if the TCP connection drops.
 type Conn struct {
 	cc      *grpc.ClientConn
 	rpc     pb.TrustAnchorClient
@@ -64,6 +66,10 @@ type Conn struct {
 	timeout time.Duration
 	taID    string
 	ownerID uint64
+	// revoked is set by the first UNAUTHENTICATED answer. The TA then no longer accepts
+	// this key (it was revoked), and a client must not retry with it
+	// (trust-anchor docs/free5gc-ta-tandem-integration.md, "Timing"): later calls fail here.
+	revoked atomic.Bool
 }
 
 // Dial makes ONE attempt to connect: it asks the TA for its ID and lets the Auth
@@ -163,6 +169,24 @@ func (c *Conn) location(l Location) *pb.Location {
 	}
 }
 
+// fail maps a call error and latches the Conn on UNAUTHENTICATED.
+func (c *Conn) fail(op string, err error) error {
+	err = mapErr(op, err)
+	if errors.Is(err, ErrUnauthenticated) {
+		c.revoked.Store(true)
+	}
+	return err
+}
+
+// refused returns an ErrUnauthenticated error, without a call, once the TA refused this key.
+func (c *Conn) refused(op string) error {
+	if c.revoked.Load() {
+		return fmt.Errorf("taconn %s: %w: the TA refused this key earlier (revoked?); "+
+			"restart with a key from the core's DID document", op, ErrUnauthenticated)
+	}
+	return nil
+}
+
 // TaID returns the ID of the connected TA.
 func (c *Conn) TaID() string { return c.taID }
 
@@ -172,27 +196,37 @@ func (c *Conn) OwnerID() uint64 { return c.ownerID }
 // Read returns the stored bytes. A key that does not exist gives an empty value and no
 // error: deciding what "empty" means is the job of the layer above (tastore).
 func (c *Conn) Read(ctx context.Context, l Location) ([]byte, error) {
+	if err := c.refused("read " + l.String()); err != nil {
+		return nil, err
+	}
 	cctx, cancel := c.callCtx(ctx)
 	defer cancel()
 	res, err := c.rpc.Read(cctx, &pb.Read{Location: c.location(l)})
 	if err != nil {
-		return nil, mapErr("read "+l.String(), err)
+		return nil, c.fail("read "+l.String(), err)
 	}
 	return res.GetValue(), nil
 }
 
 // Write stores value under l. The TA keeps every earlier version in its audit log.
 func (c *Conn) Write(ctx context.Context, l Location, value []byte) error {
+	if err := c.refused("write " + l.String()); err != nil {
+		return err
+	}
 	cctx, cancel := c.callCtx(ctx)
 	defer cancel()
 	if _, err := c.rpc.Write(cctx, &pb.Write{Location: c.location(l), Value: value}); err != nil {
-		return mapErr("write "+l.String(), err)
+		return c.fail("write "+l.String(), err)
 	}
 	return nil
 }
 
 // ListCategory returns all key/value pairs of one category of one owner.
 func (c *Conn) ListCategory(ctx context.Context, owner uint64, category byte) (map[string][]byte, error) {
+	op := fmt.Sprintf("get_category owner=%d cat=%#02x", owner, category)
+	if err := c.refused(op); err != nil {
+		return nil, err
+	}
 	cctx, cancel := c.callCtx(ctx)
 	defer cancel()
 	res, err := c.rpc.GetCategory(cctx, &pb.GetCategory{
@@ -201,13 +235,56 @@ func (c *Conn) ListCategory(ctx context.Context, owner uint64, category byte) (m
 		TaId:     c.taID,
 	})
 	if err != nil {
-		return nil, mapErr(fmt.Sprintf("get_category owner=%d cat=%#02x", owner, category), err)
+		return nil, c.fail(op, err)
 	}
 	out := make(map[string][]byte, len(res.GetEntries()))
 	for _, e := range res.GetEntries() {
 		out[string(e.GetKey())] = e.GetValue()
 	}
 	return out, nil
+}
+
+// WatchCategory follows the writes to one category (TA subscribe_value_updates) and
+// blocks until the stream ends. onSubscribed runs once the TA accepted the subscription:
+// writes before that moment are not reported. onWrite gets the key of each later write,
+// in the order of the writes per writer. Delivery is best effort.
+//
+// It returns ctx's error when ctx ends; ErrDenied when the read right is gone (the TA's
+// access_lost); an ErrUnavailable error when the TA closed the stream for another reason
+// (it fell behind, TA shutdown): read again and watch anew. The stream has no deadline.
+func (c *Conn) WatchCategory(ctx context.Context, owner uint64, category byte,
+	onSubscribed func(), onWrite func(key string),
+) error {
+	op := fmt.Sprintf("subscribe_value_updates owner=%d cat=%#02x", owner, category)
+	if err := c.refused(op); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(c.auth.outgoing(ctx))
+	defer cancel()
+	stream, err := c.rpc.SubscribeValueUpdates(ctx, &pb.SubscribeValues{Location: &pb.Location{
+		OwnerId: owner, Category: []byte{category}, TaId: c.taID,
+	}})
+	if err != nil {
+		return c.fail(op, err)
+	}
+	// The TA answers with headers once it has checked the read right.
+	if _, err := stream.Header(); err != nil {
+		return c.fail(op, err)
+	}
+	onSubscribed()
+	for {
+		n, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return fmt.Errorf("taconn %s: %w: stream closed by the TA", op, ErrUnavailable)
+		}
+		if err != nil {
+			return c.fail(op, err)
+		}
+		if n.GetAccessLost() {
+			return fmt.Errorf("taconn %s: %w: read right gone", op, ErrDenied)
+		}
+		onWrite(string(n.GetLocation().GetKey()))
+	}
 }
 
 // AddOwner registers a new owner and returns its ID. On the legacy listener every call

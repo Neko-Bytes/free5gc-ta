@@ -104,6 +104,9 @@ into `NFs/udr` and `webconsole`, then commit. Check with
 Not done: patch upstream's tests or configs to fit older NFs.
 
 **D24. Known limit: the UDR phonebook cache after delete + re-create (until phase 9).**
+*Fixed 2026-12-20 (PLAN.md 9.6): UDR and PCF follow the phonebook with `subscribe_value_updates`
+(`directory.Watch`) and forget a written SUPI at once. The TTL below stays as the guard for the time
+without a stream (the TA delivers best effort).*
 If the webconsole deletes a SUPI and creates it again (new owner) while the UDR still caches the old
 owner (up to `phonebookCacheTtl`, default 30 s): reads give 404 DATA_NOT_FOUND (tombstones), PATCH (e.g.
 SQN) fails (the upstream handler answers 500 MODIFY_NOT_ALLOWED,

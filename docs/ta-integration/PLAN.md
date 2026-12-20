@@ -230,7 +230,9 @@ Target = what the TA repo defines for a core: profile `trust-anchor/config/TANDE
       Run against the operator lab: create, `#udr` reads through the admin link, enrollment key refused, delete
 - [x] 9.5 UDR, PCF, webconsole on mTLS (webconsole also `didService`, `enrollmentKeyFile`); `config/*.yaml`.
       NF binaries against the operator lab: run in 9.7
-- [ ] 9.6 Phonebook cache invalidated by `subscribe_value_updates` (fixes D24); revoked key = stop, no retry
+- [x] 9.6 Phonebook cache invalidated by `subscribe_value_updates` (fixes D24); revoked key = stop, no retry
+      (2026-12-20; lab: deleted UE rejected 1 s after the delete). Not done: a clearer hint for a key the TA
+      refuses at the handshake (it looks like "TA unavailable", the TA does not say more)
 - [x] 9.7 Container lab against the operator lab: provision, register, session, ping, delete (2026-12-20).
       Second PDU session not re-run (scratch body had the wrong DNN for slice 112233, not a TA problem)
 - [ ] 9.8 Remove legacy: `LegacyAuth`, `Conn.AddOwner`, legacy interop tests, legacy value readers (D5,
