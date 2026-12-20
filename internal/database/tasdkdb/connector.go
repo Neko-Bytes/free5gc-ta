@@ -58,6 +58,8 @@ type Config struct {
 	CallTimeout       time.Duration // 0 = tasdk default
 	PhonebookCacheTTL time.Duration // 0 = tasdk default, < 0 = no cache
 	RetryInterval     time.Duration // 0 = 2s
+	// WatchLog, if not nil, gets the errors of the phonebook watch (directory.StartWatch).
+	WatchLog func(err error)
 }
 
 // backend is everything a connected Connector uses. It is created once in Connect and
@@ -67,6 +69,7 @@ type backend struct {
 	store     *tastore.Store
 	dir       *directory.Directory
 	coreOwner uint64
+	stopWatch func() // nil in tests
 }
 
 // Connector implements database.DbConnector. Create it with New, then call Connect.
@@ -95,11 +98,14 @@ func (c *Connector) Connect(ctx context.Context, cfg Config, onRetry func(attemp
 		return fmt.Errorf("tasdkdb connect: %w", err)
 	}
 	store := tastore.New(conn)
+	dir := directory.New(store, conn.OwnerID(), directory.Options{CacheTTL: cfg.PhonebookCacheTTL})
 	c.b.Store(&backend{
 		conn:      conn,
 		store:     store,
-		dir:       directory.New(store, conn.OwnerID(), directory.Options{CacheTTL: cfg.PhonebookCacheTTL}),
+		dir:       dir,
 		coreOwner: conn.OwnerID(),
+		// The webconsole changes the phonebook in another process: follow its writes (D24).
+		stopWatch: dir.StartWatch(conn, interval, cfg.WatchLog),
 	})
 	return nil
 }
@@ -110,6 +116,7 @@ func (c *Connector) Close() error {
 	if b == nil || b.conn == nil {
 		return nil
 	}
+	b.stopWatch()
 	return b.conn.Close()
 }
 

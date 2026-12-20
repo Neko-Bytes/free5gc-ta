@@ -206,6 +206,9 @@ func (a *UdrApp) connectTrustAnchorSDK() bool {
 		Auth:              auth,
 		CallTimeout:       tc.CallTimeout,
 		PhonebookCacheTTL: tc.PhonebookCacheTTL,
+		WatchLog: func(err error) {
+			logger.InitLog.Warnf("[tasdk] phonebook watch: %v", err)
+		},
 	}, func(attempt int, err error) {
 		logger.InitLog.Warnf("[tasdk] trust anchor not reachable yet (attempt %d): %v", attempt, err)
 	})
