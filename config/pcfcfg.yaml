@@ -33,9 +33,12 @@ configuration:
     url: mongodb://localhost:27017 # a valid URL of the mongodb
   # PCF reads flow rules, QoS flows and charging data from the trust anchor
   # (docs/ta-integration/pcf.md). Required.
-  trustAnchor:
-    addr: 127.0.0.1:9000
-    # Optional: ownerId (default 1), callTimeout (default 2s), phonebookCacheTtl (default 30s)
+  trustAnchor: # the TA's operator lab (trust-anchor/deploy/tandem-lab-operator), see docs/ta-integration/howto.md
+    addr: 127.0.0.1:9446 # mTLS listener (lab started with TA_PORT=9446)
+    keyFile: ../trust-anchor/deploy/tandem-lab-operator/generated/keys/pcf.pem # this NF's key (#pcf in the core's DID), from the lab's setup.sh
+    did: did:web:dids.core.tandem.lab # the core's DID (TA admin-did)
+    taDid: did:key:z6MkuwcowS6Ca6vNYS8Ytr7txbjM7n4UJk18zhni7JbyeedZ # docker compose logs trust-anchor | grep 'TA DID'
+    # Optional: callTimeout (default 2s), phonebookCacheTtl (default 30s)
   locality: area1 # Name of the location where a set of AMF, SMF, PCF and UPFs are located
 
 logger: # log output setting

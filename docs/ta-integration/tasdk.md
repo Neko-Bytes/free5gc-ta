@@ -22,6 +22,8 @@ Read the packages from the bottom up, in this order.
     - `MTLSAuth{Key, DID, TADID}` (phase 9): TLS 1.3 to the TA's mTLS listener with a self-signed
       certificate for `DID` (default: the `did:key` of `Key`). `establish` calls `add_owner`, which
       returns the owner bound to that DID. Contract: `trust-anchor/docs/mtls-clients.md`.
+    - `MTLSConfig{KeyFile, DID, TADID}`: the identity keys of an NF's `trustAnchor` config section
+      (`keyFile`, `did`, `taDid`), embedded inline by UDR, PCF and webconsole. `Auth()` loads and checks it.
     - `LoadKeyFile` reads a PKCS#8 PEM Ed25519 key (`openssl genpkey -algorithm ed25519`).
       `DIDKey` gives a public key's `did:key` (for the TA's `admin-did`).
   - Error kinds: `ErrUnavailable`, `ErrDenied`, `ErrUnauthenticated`, `ErrInvalidArgument`,

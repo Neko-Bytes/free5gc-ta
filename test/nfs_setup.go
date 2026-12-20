@@ -758,8 +758,7 @@ func udrConfig() error {
 			},
 			DbConnectorType: udr_factory.DbTypeTrustAnchor,
 			TrustAnchor: &udr_factory.TrustAnchorConfig{
-				Addr:    TaAddr,
-				OwnerID: TaOwnerID,
+				Addr: TaAddr,
 				// Off: the tests delete and re-create the same SUPI as a new TA owner.
 				PhonebookCacheTTL: -1,
 			},
@@ -829,8 +828,7 @@ func pcfConfig() error {
 			},
 			Locality: "area1",
 			TrustAnchor: &pcf_factory.TrustAnchorConfig{
-				Addr:    TaAddr,
-				OwnerID: TaOwnerID,
+				Addr: TaAddr,
 				// Off: the tests delete and re-create the same SUPI as a new TA owner.
 				PhonebookCacheTTL: -1,
 			},
@@ -1551,10 +1549,10 @@ type nefAppWrapper struct {
 	inner *nef_service.NefApp
 }
 
-func (w *nefAppWrapper) SetLogEnable(enable bool)        { w.inner.SetLogEnable(enable) }
-func (w *nefAppWrapper) SetLogLevel(level string)        { w.inner.SetLogLevel(level) }
+func (w *nefAppWrapper) SetLogEnable(enable bool)          { w.inner.SetLogEnable(enable) }
+func (w *nefAppWrapper) SetLogLevel(level string)          { w.inner.SetLogLevel(level) }
 func (w *nefAppWrapper) SetReportCaller(reportCaller bool) { w.inner.SetReportCaller(reportCaller) }
-func (w *nefAppWrapper) Terminate()                      { w.inner.Terminate() }
+func (w *nefAppWrapper) Terminate()                        { w.inner.Terminate() }
 func (w *nefAppWrapper) Start() {
 	if err := w.inner.Start(); err != nil {
 		fmt.Printf("NEF Start() returned error: %v\n", err)

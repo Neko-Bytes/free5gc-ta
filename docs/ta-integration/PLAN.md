@@ -215,16 +215,24 @@ Still open:
 - RAN: UERANSIM first (already in free5gc-compose, separate gNB and UE containers). OAI gNB/nrUE in
   RF-simulator mode (the TANDEM lab's RAN software) later, as one more override.
 
-### Phase 9: mTLS and home DIDs (our own, decisions D28)
-Against the TA's client contract (`trust-anchor/docs/mtls-clients.md`) and TA profile `config/TANDEM-core`.
-TANDEM's `taclient` (`dfki/free5gc-ta/taclient/`) is a working reference for the same contract; read it, do
-not import it (`notes/tandem.md`).
-- [x] 9a. `taconn.MTLSAuth` (Ed25519 key, DID in certificate, owner from `add_owner`): code, in-memory
-      tests, interop against the lab TA's mTLS listener 2/2 (LOG.md 2026-12-20)
-- [ ] 9a+. NF config wiring (UDR, PCF): key file, presented DID, TA DID; the TA's `admin-did` (decision first)
-- [ ] Home DIDs in `provision`; cache invalidation via `subscribe_value_updates`; UE takeover test
-- [ ] Measure the per-write permission check of cross-owner writes (UDR → subscriber owner); then decide
-      whether context data gets its own category (decisions D39)
+### Phase 9: the TA's target setup, legacy removed (decisions D28, D41, D42)
+Target = what the TA repo defines for a core: profile `trust-anchor/config/TANDEM-core`, lab
+`trust-anchor/deploy/tandem-lab-operator/`, flows of `trust-anchor/docs/free5gc-ta-tandem-integration.md`
+(steps 1-4) and `docs/mtls-clients.md`. One core DID `did:web:dids.core.tandem.lab`, one key per NF
+(`#udr`, `#pcf`, `#webconsole`), home DIDs from the TA's DID service. TANDEM's `taclient` is not used (D28).
+- [x] 9a. `taconn.MTLSAuth` (Ed25519 key, DID in certificate, owner from `add_owner`; LOG.md 2026-12-20)
+- [x] 9.1 Operator lab up (`setup.sh udr pcf webconsole`, ports 9446/8082); `#udr`, `#pcf`, `#webconsole`
+      act as owner 1 (the core) under `did:web:dids.core.tandem.lab` (LOG.md 2026-12-20)
+- [x] 9.2 `taconn.MTLSConfig` (`keyFile`, `did`, `taDid`) in UDR, PCF, webconsole; `ownerId` and the legacy
+      defaults gone; `config/*.yaml` on the operator lab. `docker/config/` follows in 9.7
+- [ ] 9.3 `tasdk/didservice`: client of the DID service's internal API
+- [ ] 9.4 `provision` on home DIDs (create and delete in the TA doc's order); deletes write empty values (D42)
+- [ ] 9.5 UDR, PCF, webconsole on mTLS (webconsole: `#webconsole` key + core enrollment key); configs
+- [ ] 9.6 Phonebook cache invalidated by `subscribe_value_updates` (fixes D24); revoked key = stop, no retry
+- [ ] 9.7 Container lab against the operator lab: provision, register, sessions, ping, delete
+- [ ] 9.8 Remove legacy: `LegacyAuth`, legacy interop tests, legacy value readers (D5, bare-number
+      phonebook), tombstones, `--migrate-mongo-to-ta`, `test/trustanchor.go` TA seeding (`test.sh` not maintained)
+- [ ] Later: UE takeover (TA doc step 3); D39 measurement (cross-owner write cost)
 
 ## Open decisions
 1. ~~Relation to TANDEM's fork `sdr/free5gc-ta`~~ **Settled 2026-12-10 (decisions D28):** `tasdk` stays an

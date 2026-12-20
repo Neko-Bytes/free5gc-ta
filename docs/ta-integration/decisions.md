@@ -250,3 +250,17 @@ the `DbConnector` interface. Why now: the fork no longer follows upstream (upstr
 the lab showed a 403 for a deleted subscriber where a 404 is expected (TS 29.504; general knowledge, the
 spec is not in `specs/`). Alternative not taken: a method on `DbConnector` (every connector, also the
 unused MongoDB one, would need it).
+
+**D41. The TA repo is the specification; legacy goes (2026-12-20, user decision).** This fork is a research
+testbed for the trust anchor. tasdk follows what the TA repo defines for a core (`config/TANDEM-core`,
+`deploy/tandem-lab-operator/`, `docs/free5gc-ta-tandem-integration.md`, `docs/mtls-clients.md`) and adapts
+when the TA changes; a deviation from those docs is a question for the TA team, not a workaround here. The
+legacy listener path (`LegacyAuth`, `ownerId`, legacy-format readers) is removed once the target runs, not
+kept as a fallback. Lab and test data of the old `config/TA` lab are not migrated (the TA cannot move an
+owner to a home DID); the old lab stays as it is (D38). `--migrate-mongo-to-ta` is removed: no subscriber
+data is left in MongoDB. `test.sh` is not maintained. Supersedes D5 (a new TA holds no legacy values).
+
+**D42. A delete writes empty values, as the TA documents (2026-12-20; supersedes the tombstone in D4).**
+`docs/free5gc-ta-tandem-integration.md` step 2: overwrite every entry with an empty value, then delete
+the home DID at the DID service, then empty the phonebook entry. The envelope stays for live values (the TA
+does not define a value format).

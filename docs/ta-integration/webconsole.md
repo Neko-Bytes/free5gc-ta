@@ -15,7 +15,7 @@ MongoDB still holds").
 | `WebUI/ta_migrate.go`, `WebUI/mongo_legacy.go` | One-off copy of MongoDB-only subscribers into the TA |
 | `webui_service/trust_anchor.go` | Connect to the TA in the background at start; close at stop; the migration command |
 | `server.go` (one level up) | Flags `--migrate-mongo-to-ta` and `--dry-run` |
-| `factory/config.go` | `trustAnchor.ownerId` and `trustAnchor.callTimeout` (both optional); `mongodb` required |
+| `factory/config.go` | `trustAnchor` required: `addr`, `keyFile`, `did`, `taDid` (`taconn.MTLSConfig`), optional `callTimeout`; `mongodb` required |
 | `ta/`, `ta-pb/` | **deleted** (old client and old stubs; two stub copies would panic at start) |
 
 ## What is stored where

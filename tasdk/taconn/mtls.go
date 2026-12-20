@@ -114,6 +114,40 @@ func (a MTLSAuth) establish(ctx context.Context, c *Conn) (uint64, error) {
 	return res.GetOwnerId(), nil
 }
 
+// MTLSConfig is the identity part of an NF's `trustAnchor` config section. UDR, PCF and
+// the webconsole embed it with `yaml:",inline"`, so all of them read the same keys.
+//
+// Every NF of the core has its own key and presents the core's DID (TA doc
+// free5gc-ta-tandem-integration.md, "The core's DID"): the TA then lets all of them act as
+// the core's owner, the admin of the subscriber owners, and its audit log shows which key
+// wrote.
+type MTLSConfig struct {
+	// KeyFile is the NF's Ed25519 key, PKCS#8 PEM, e.g. generated/keys/udr.pem of the TA's
+	// deploy/tandem-lab-operator.
+	KeyFile string `yaml:"keyFile"`
+	// DID is the core's DID, e.g. did:web:dids.core.tandem.lab (the TA's admin-did).
+	DID string `yaml:"did"`
+	// TADID is the TA's did:key (TA log line "TA DID ...").
+	TADID string `yaml:"taDid"`
+}
+
+// Auth loads the key file and returns the checked MTLSAuth. Call it when the config is
+// read, so a missing key or a typo stops the start with a clear message.
+func (m MTLSConfig) Auth() (MTLSAuth, error) {
+	if m.KeyFile == "" || m.DID == "" || m.TADID == "" {
+		return MTLSAuth{}, fmt.Errorf("%w: trustAnchor needs keyFile, did and taDid", ErrInvalidConfig)
+	}
+	key, err := LoadKeyFile(m.KeyFile)
+	if err != nil {
+		return MTLSAuth{}, err
+	}
+	a := MTLSAuth{Key: key, DID: m.DID, TADID: m.TADID}
+	if err := a.validate(); err != nil {
+		return MTLSAuth{}, err
+	}
+	return a, nil
+}
+
 // LoadKeyFile reads an Ed25519 private key from a PKCS#8 PEM file, as written by
 // `openssl genpkey -algorithm ed25519` (the format the TA uses for its own key).
 func LoadKeyFile(path string) (ed25519.PrivateKey, error) {

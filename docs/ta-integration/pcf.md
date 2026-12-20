@@ -10,7 +10,7 @@ directly, not through UDR. Since phase 10 it reads them from the TA (decisions D
 |---|---|
 | `internal/tadata/tadata.go` | Connect to the TA; `QosFlows`, `FlowRules`, `ChargingData` (MongoDB-shaped documents) |
 | `internal/sbi/processor/smpolicy.go`, `notifier.go` | The five MongoDB reads replaced; old lines kept as `[MONGO REMOVED]` comments |
-| `pkg/factory/config.go` | `trustAnchor` section (required): `addr`, optional `ownerId`, `callTimeout`, `phonebookCacheTtl` |
+| `pkg/factory/config.go` | `trustAnchor` section (required): `addr`, `keyFile`, `did`, `taDid` (`taconn.MTLSConfig`); optional `callTimeout`, `phonebookCacheTtl` |
 | `pkg/service/init.go` | Connect to the TA **before** NRF registration; close after the server stops |
 
 The shape of the documents comes from `tasdk/policydata`, shared with the webconsole's charging page.

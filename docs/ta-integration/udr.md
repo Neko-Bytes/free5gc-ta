@@ -56,14 +56,16 @@ On shutdown, `terminateProcedure` closes the TA connection.
 ```yaml
 dbConnectorType: trust-anchor
 trustAnchor:
-  addr: 127.0.0.1:9000      # required; no default (in a container localhost is wrong)
-  ownerId: 1                # optional, default 1 (TA admin-owner-id)
+  addr: 127.0.0.1:9446      # required: the TA's mTLS listener; no default (in a container localhost is wrong)
+  keyFile: .../keys/udr.pem # required: UDR's key (#udr in the core's DID)
+  did: did:web:dids.core.tandem.lab   # required: the core's DID
+  taDid: did:key:z6Mk...    # required: the TA's DID (its start-up log)
   callTimeout: 2s           # optional, default 2s
   phonebookCacheTtl: 30s    # optional, default 30s; negative = no cache
 ```
 A missing `addr` stops UDR at startup with a clear message. So does a duration without a unit:
-YAML reads `callTimeout: 2` as 2 ns, so positive values below 1 ms are refused. A wrong `ownerId`
-also stops the start (the TA refuses it; `tasdk/taconn`). Tests: `pkg/factory/config_test.go`.
+YAML reads `callTimeout: 2` as 2 ns, so positive values below 1 ms are refused. A missing or unreadable
+key file, or a `taDid` that is not a `did:key`, also stops the start (`taconn.MTLSConfig.Auth`). Tests: `pkg/factory/config_test.go`.
 
 ## Other changes
 

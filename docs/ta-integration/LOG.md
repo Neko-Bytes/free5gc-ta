@@ -484,3 +484,21 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
   `TrustAnchor`; a second connection got the same owner and read the value the first one wrote into its
   category 0x7f; a wrong TA DID failed the handshake with the "expected <DID>" error.
 - No NF uses `MTLSAuth` yet (config wiring is the next step).
+
+## 2026-12-20 — Phase 9 replanned (D41, D42); 9.1 operator lab; 9.2 mTLS config in the NFs
+
+- Plan: the TA repo is the specification (D41); deletes write empty values (D42). PLAN.md phase 9 rewritten.
+- 9.1: `trust-anchor/deploy/tandem-lab-operator`: `./setup.sh udr pcf webconsole`, then
+  `TA_PORT=9446 DID_SERVICE_PORT=8082 docker compose up --build -d` (defaults taken by the old lab).
+  TA log: `Admin owner 1 bound to did:web:dids.core.tandem.lab`, TA DID `did:key:z6Mkuwco...yeedZ`.
+  A scratch client with `MTLSAuth{DID: did:web:dids.core.tandem.lab}`: `#udr`, `#pcf`, `#webconsole` each got
+  owner 1 at TA `TANDEM-Operator`; the core enrollment key (not in the core's document) was refused (TA log:
+  "certificate key is not an authentication key"; client: Unavailable, "server preface: EOF").
+- 9.2: `taconn.MTLSConfig` + `Auth()`; UDR, PCF and webconsole embed it in `trustAnchor` (yaml inline) and
+  check it in their config validation; `tasdkdb.Config` and `tadata.Config` take a `taconn.Auth`; `ownerId`,
+  the webconsole's `127.0.0.1:9000` default and owner 1 removed; webconsole `trustAnchor` now required.
+  `config/udrcfg.yaml`, `pcfcfg.yaml`, `webuicfg.yaml` point at the operator lab. `test/nfs_setup.go`: the
+  two `OwnerID` lines removed so the module compiles (`test.sh` is not maintained, D41).
+- Checks: tasdk, UDR, PCF, webconsole: gofmt, `go vet ./...`, `go test -race ./...` ok; golangci-lint 0 on
+  the rule's packages. `test/`: `go vet` ok. Not run: the NFs against the operator lab (needs 9.4 for
+  subscribers); `docker/config/` still has the old legacy settings (9.7).

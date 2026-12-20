@@ -22,14 +22,27 @@ cd free5gc/tasdk && ./pb/gen.sh && cat pb/SOURCE && go test ./...
 
 Needs `protoc`, `protoc-gen-go`, `protoc-gen-go-grpc` in `PATH` (they are in `~/go/bin`).
 
-## Start the trust anchor (Docker)
+## Start the trust anchor (Docker): the TA's operator lab
+
+The core runs against the TA's own lab for a core (decisions D41): profile `config/TANDEM-core`
+(mTLS only), its Trillian stack and the DID service. README: `trust-anchor/deploy/tandem-lab-operator/`.
 
 ```sh
-cd trust-anchor && docker compose up -d --build     # first build takes a while
-docker compose ps                                    # trust-anchor should be "running"
+cd trust-anchor/deploy/tandem-lab-operator
+./setup.sh udr pcf webconsole        # once: lab CA, one key per NF, core DID document (git-ignored generated/)
+TA_PORT=9446 DID_SERVICE_PORT=8082 docker compose up --build -d   # first build takes a while
+docker compose logs trust-anchor | grep 'TA DID'   # goes into taDid of every NF config
 ```
 
-- The legacy (plaintext) listener is then on `127.0.0.1:9000`, the TA web UI on `http://127.0.0.1:9200`.
+- Ports: TA mTLS `127.0.0.1:9446`, DID service internal API `127.0.0.1:8082`. The defaults (9443, 8080)
+  are taken by the old `config/TA` lab (`trust-anchor/docker-compose.yml`), which stays as it is (D38).
+- Every NF config has `trustAnchor: {addr, keyFile, did, taDid}` (`config/*.yaml`): its own key from
+  `generated/keys/<nf>.pem` and the core's DID `did:web:dids.core.tandem.lab`. The TA lets all NF keys
+  act as the core's owner (its log: `Admin owner 1 bound to did:web:dids.core.tandem.lab`).
+- A key that is not in the core's DID document: the TA closes the connection after the handshake, the NF
+  logs "not reachable yet ... error reading server preface: EOF" and keeps retrying; the TA log says
+  "certificate key is not an authentication key of did:web:...".
+- A new `taDid` after `docker compose down -v` of the operator lab (the TA key is in its volume).
 - If Docker says `permission denied ... docker.sock`: your user is not in the `docker` group.
   Either use `sudo docker compose ...`, or run `sudo usermod -aG docker $USER` once and log in again.
 - Stop it: `docker compose down`. **`docker compose down -v` deletes all TA data** (volumes).
@@ -70,9 +83,10 @@ UDR alone still needs NRF to register; NRF needs MongoDB (`config/nrfcfg.yaml`).
 
 ## Run the webconsole against the TA
 
-1. `config/webuicfg.yaml`: `trustAnchor.addr` (default `127.0.0.1:9000`); optional `ownerId`, `callTimeout`.
+1. `config/webuicfg.yaml`: `trustAnchor` with `addr`, `keyFile`, `did`, `taDid` (required); optional `callTimeout`.
+   Creating subscribers on the operator lab needs home DIDs (PLAN.md phase 9.4, not built yet).
 2. Build: `cd free5gc && make webconsole`, then start it as usual.
-3. In its log: `[TA] connected to trust anchor ... as owner 1`.
+3. In its log: `[TA] connected to trust anchor TANDEM-Operator as owner 1`.
 4. Create a subscriber in the UI (or `POST /api/subscriber/...` with the login token in header `Token`).
    Log: `[TA] created subscriber <SUPI> as owner <N>`.
 
