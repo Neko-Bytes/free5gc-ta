@@ -241,8 +241,10 @@ the TA design lets the UE take over its owner and decide who sees its data
 (`trust-anchor/docs/free5gc-ta-tandem-integration.md`, step 3); (3) deletion already walks the subscriber's
 categories. The write volume is the same in both. Out of the TA (RAM or MongoDB in UDR): rejected, state
 lost on restart or MongoDB back in UDR.
-Follow-ups (phase 9): measure the cost of the per-write permission check for cross-owner writes; decide
-then whether the context data gets its own category (for example 0x02 inside the subscriber owner, within
+Measured 2026-12-20 (operator lab, LOG.md): a write into a subscriber's owner through the admin link costs
+the same as one into the core's own owner, about 0.2 ms (p50 ~185 µs, p95 ~340 µs, 200 sequential writes
+each); reads too. So cost is no reason to move the volatile data. Still open, as a trust-design question
+and not a cost one: whether the context data gets its own category (for example 0x02 inside the subscriber owner, within
 the admin-linked categories 1-4) so decision functions can treat it apart from K/OPc. Writes of an unchanged value
 are already skipped (`tastore.Put`/`Update`, `tasdk/tastore/store.go:70-95`), so these 3 writes are real changes.
 

@@ -592,3 +592,16 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
 - Checks: tasdk gofmt, vet, `go test -race ./...`, golangci-lint 0.
 - Not run: lowering the UE's trust in the core after the takeover (TA doc: then the core cannot read the data;
   known limit there).
+
+## 2026-12-20 — D39 measurement: cross-owner write cost
+
+- Scratch program as `#udr` (core owner 1) on the operator lab (host, `127.0.0.1:9446`). One subscriber owner made the
+  real way (`provision.HomeDIDs`: owner 8). Per target 200 sequential writes (~120-byte envelope) and 200 reads of
+  one key, two interleaved rounds; first: core's own category 0x7f, second: the subscriber's category 3 via the
+  admin link.
+- Round 1 (warm): own write mean 203 µs, p50 186, p95 324; subscriber write mean 198 µs, p50 180, p95 339.
+  Reads: own p50 188 µs, subscriber p50 177 µs. Round 0 was slower for the own owner only (first target, warm-up).
+- Result: no measurable cost of the per-write permission check at this scale. D39 updated; the volatile data
+  stays where it is.
+- Limits: one client, one link, sequential calls, TA on the same host; not measured under parallel load or with
+  many owners. Clean-up: both test keys emptied, the home DID deleted (owner 8 stays, the TA keeps owners).

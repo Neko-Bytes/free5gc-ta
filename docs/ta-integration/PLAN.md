@@ -240,7 +240,8 @@ Target = what the TA repo defines for a core: profile `trust-anchor/config/TANDE
       `--migrate-mongo-to-ta`, `test/trustanchor.go` TA seeding (2026-12-20)
 - [x] 9.9 UE takeover (TA doc step 3) as a lab tool `tasdk/cmd/ue-takeover`; core still registers the UE,
       two sessions, ping; delete works after it (2026-12-20). Found and fixed on the way: D43
-- [ ] Later: D39 measurement (cross-owner write cost)
+- [x] D39 measurement: cross-owner writes cost the same as own writes (~0.2 ms, 2026-12-20). Open
+      design question kept in D39: a separate category for context data
 
 ## Open decisions
 1. ~~Relation to TANDEM's fork `sdr/free5gc-ta`~~ **Settled 2026-12-10 (decisions D28):** `tasdk` stays an
