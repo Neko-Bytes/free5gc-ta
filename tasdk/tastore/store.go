@@ -32,6 +32,12 @@ type Key struct {
 	Name     string
 }
 
+// taCategoryKey is the key [0] that the TA writes (value [0]) into each category it creates
+// for a new owner: category 0, and the admin data categories 1-4 (trust-anchor
+// src/api/rpc.rs, add_owner). It belongs to the TA: List never returns it, so no
+// caller decodes, changes or deletes it.
+const taCategoryKey = "\x00"
+
 func (k Key) location() taconn.Location {
 	return taconn.Location{Owner: k.Owner, Category: k.Category, Key: k.Name}
 }
@@ -124,7 +130,7 @@ func (s *Store) List(ctx context.Context, owner uint64, category byte, prefix st
 	}
 	out := make(map[string][]byte)
 	for name, raw := range entries {
-		if !strings.HasPrefix(name, prefix) {
+		if name == taCategoryKey || !strings.HasPrefix(name, prefix) {
 			continue
 		}
 		data, err := decode(raw)

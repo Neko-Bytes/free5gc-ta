@@ -44,12 +44,19 @@ func TestCalls(t *testing.T) {
 	if err := c.RemoveKey(ctx, did, EnrollmentFragment); err != nil {
 		t.Fatalf("RemoveKey: %v", err)
 	}
+	if err := c.AddKey(ctx, did, "z6MkUE"); err != nil {
+		t.Fatalf("AddKey: %v", err)
+	}
+	if err := c.AddKey(ctx, did, "did:key:z6MkUE"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("AddKey with a did:key = %v, want ErrRefused before any call", err)
+	}
 	if err := c.Delete(ctx, did); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	want := []string{
 		"POST /internal/ue ",
 		`POST /internal/ue/0123456789abcdef0123456789abcdef/keys {"remove":"core-enrollment"}`,
+		`POST /internal/ue/0123456789abcdef0123456789abcdef/keys {"add":"z6MkUE"}`,
 		"DELETE /internal/ue/0123456789abcdef0123456789abcdef ",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {

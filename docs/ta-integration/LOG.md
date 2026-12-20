@@ -577,3 +577,18 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
 - Checks: tasdk gofmt, vet (also `-tags interop`), `go test -race ./...`, golangci-lint 0 (also `--build-tags
   interop`); UDR, PCF, webconsole vet and race tests ok; UDR `tasdkdb` lint 0.
 - Not run: the interop mTLS tests against the operator lab; the container lab after this change.
+
+## 2026-12-20 — Phase 9.9: UE takeover (TA doc step 3); D43
+
+- `didservice.AddKey`, `taconn.PublicKeyMultibase`; lab tool `tasdk/cmd/ue-takeover` (see tasdk.md).
+- Run in the container lab: create (webui API) → owner 7, home DID `...:ue:ad49...`; `ue-takeover` in 1.6 s: TA
+  first refused the new key (`not an authentication key`, document not refreshed yet), then `[DID-REFRESH] keys
+  #ue` and the retry got owner 7, same as the phonebook. UE registration after that: accepted, PDU sessions 1
+  and 2 up, ping 2/3 (first lost, as always).
+- Delete after the takeover answered 500: `tastore list owner=7 cat=0x03 key="\x00": bad value`. Cause: the TA
+  writes `[0]=[0]` into each category it creates (`trust-anchor/src/api/rpc.rs`, `add_owner`); before 9.8
+  `provision.Delete` listed it as legacy data and overwrote it with an empty value. Fix: `tastore.List` skips the
+  key (D43). After rebuild: delete 204, home DID deleted, UE rejected.
+- Checks: tasdk gofmt, vet, `go test -race ./...`, golangci-lint 0.
+- Not run: lowering the UE's trust in the core after the takeover (TA doc: then the core cannot read the data;
+  known limit there).

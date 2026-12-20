@@ -66,6 +66,7 @@ Read the packages from the bottom up, in this order.
   - Any other value without an envelope with data is `ErrBadValue`: tasdk is the only writer. The
     pre-tasdk forms (raw JSON, `""`, `{"del":true}` tombstones) were dropped in PLAN.md 9.8.
   - Errors from the TA are passed on, never turned into `ErrNotFound`.
+  - `List` never returns the key `"\x00"`: the TA writes it into every category it creates (D43).
   - `Update` holds a lock for that one key during read-modify-write (`internal/keylock`). Limit: only inside one process.
   - Nothing is written when nothing changes (every TA write stays in the audit log forever):
     `Delete` of a missing record; `Put`/`Update` with data JSON-equal to the stored record of the same
@@ -162,6 +163,7 @@ Read the packages from the bottom up, in this order.
   timeout (default 5 s) and reads at most 64 KiB; the home DID's ID must be 32 lowercase hex characters
   before it goes into a path. Errors: `ErrNotFound` (404), `ErrRefused` (400), `ErrUnavailable` (no
   answer, 5xx), `ErrBadAnswer`.
+  `AddKey` (POST `.../keys` with `{"add": "z6Mk..."}`, the key becomes `#ue`) is for the UE takeover.
 - **Tests:** `didservice_test.go` (`httptest` server with the documented answers).
 
 ## policydata — PCF's lists in MongoDB shape
@@ -185,3 +187,11 @@ Read the packages from the bottom up, in this order.
   tests were removed in PLAN.md 9.8; the end-to-end proof is the container lab.
 - Run only with `go test -tags=interop ./interop/` and a running TA (see [howto.md](howto.md)).
 - Each run binds one fresh key to a new owner and writes one value into its category `0x7f`.
+
+## cmd/ue-takeover — the UE's side of the TA doc's step 3 (lab tool)
+
+- **Job:** UERANSIM has no DIDs, so this tool plays the UE for one subscriber: reads its home DID from the
+  phonebook (with an NF key of the core), creates a UE key (saved as PKCS#8 PEM, 0600), adds it to the home
+  DID (`#ue`), calls `add_owner` as the home DID with it (retried once a second up to T + 10 s), and checks
+  that the owner is the one the core created. Prints no SUPI.
+- Run: [howto.md](howto.md), "Take over a UE's owner".

@@ -100,6 +100,19 @@ UDR alone still needs NRF to register; NRF needs MongoDB (`config/nrfcfg.yaml`).
 fork (`pkg/service/init.go`, `[MONGO REMOVED]`), so it does not work without code changes.
 The first TA connector (`internal/database/tadb`) was removed in phase 7.
 
+## Take over a UE's owner (TA doc step 3)
+
+After a subscriber was created in the webconsole (operator lab running):
+```sh
+cd free5gc/tasdk && go run ./cmd/ue-takeover -supi imsi-208930000000001 \
+  -ta-did "$(cd ../../trust-anchor/deploy/tandem-lab-operator && docker compose logs trust-anchor | grep -o 'did:key:z[1-9A-HJ-NP-Za-km-z]*' | head -1)" \
+  -core-key ../../trust-anchor/deploy/tandem-lab-operator/generated/keys/webconsole.pem -key-out /path/to/ue.pem
+```
+Output ends with `takeover done: the UE's own key acts as owner N, the same owner the core created`.
+The UE still registers as before (the core keeps its admin link). Keep `ue.pem`: it is the only key of the
+UE's owner. Defaults: TA `127.0.0.1:9446`, DID service `http://127.0.0.1:8082`, core DID
+`did:web:dids.core.tandem.lab` (all flags: `-h`).
+
 ## Run the whole core in Docker (container lab)
 
 UE registration, PDU session and ping with UDR, PCF and webconsole on the TA:

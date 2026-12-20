@@ -99,6 +99,24 @@ func (c *Client) RemoveKey(ctx context.Context, homeDID, fragment string) error 
 	return nil
 }
 
+// AddKey adds an Ed25519 public key (publicKeyMultibase, "z6Mk...") to the home DID
+// (REST call POST /internal/ue/{id}/keys with {"add": ...}). The key becomes "#ue":
+// the UE's own key, with which it takes over its owner (TA doc step 3).
+func (c *Client) AddKey(ctx context.Context, homeDID, multibase string) error {
+	id, err := idOf(homeDID)
+	if err != nil {
+		return fmt.Errorf("didservice add key: %w", err)
+	}
+	if !strings.HasPrefix(multibase, "z") {
+		return fmt.Errorf("didservice add key: %w: %q is not a base58btc multibase key", ErrRefused, multibase)
+	}
+	req, _ := json.Marshal(map[string]string{"add": multibase}) // cannot fail: plain strings
+	if _, err := c.call(ctx, http.MethodPost, c.base+"/"+id+"/keys", req, http.StatusOK); err != nil {
+		return fmt.Errorf("didservice add key to %s: %w", homeDID, err)
+	}
+	return nil
+}
+
 // Delete deletes the home DID (REST call DELETE /internal/ue/{id}). From then on the TA
 // accepts nobody as that DID. A DID the service does not know gives ErrNotFound.
 func (c *Client) Delete(ctx context.Context, homeDID string) error {

@@ -98,7 +98,7 @@ func TestBackendErrorIsNotNotFound(t *testing.T) {
 }
 
 func TestList(t *testing.T) {
-	s, _ := newTestStore()
+	s, b := newTestStore()
 	ctx := context.Background()
 	put := func(name, data string) {
 		t.Helper()
@@ -111,6 +111,11 @@ func TestList(t *testing.T) {
 	put("auth", `{"k":1}`)
 	if _, err := s.Delete(ctx, Key{Owner: 7, Category: 0x03, Name: "smData_20893_gone"}); err != nil {
 		t.Fatalf("Delete: %v", err)
+	}
+	// The TA's own category key; it is no tasdk envelope and must not break the list.
+	b.SetRaw(taconn.Location{Owner: 7, Category: 0x03, Key: "\x00"}, []byte{0})
+	if all, err := s.List(ctx, 7, 0x03, ""); err != nil || len(all) != 2 {
+		t.Fatalf("List all = %v, %v; want auth and smData_20893 only", stringMap(all), err)
 	}
 
 	got, err := s.List(ctx, 7, 0x03, "smData_")

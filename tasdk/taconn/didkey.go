@@ -28,6 +28,12 @@ func DIDKey(pub ed25519.PublicKey) string {
 	return didKeyPrefix + base58Encode(append(slices.Clone(ed25519Multicodec), pub...))
 }
 
+// PublicKeyMultibase returns the key as a DID document's publicKeyMultibase ("z6Mk..."):
+// the did:key without its "did:key:" prefix.
+func PublicKeyMultibase(pub ed25519.PublicKey) string {
+	return strings.TrimPrefix(DIDKey(pub), "did:key:")
+}
+
 // ed25519FromDIDKey returns the Ed25519 public key encoded in a did:key.
 func ed25519FromDIDKey(did string) (ed25519.PublicKey, error) {
 	enc, ok := strings.CutPrefix(did, didKeyPrefix)

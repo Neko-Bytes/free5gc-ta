@@ -268,3 +268,11 @@ data is left in MongoDB. `test.sh` is not maintained. Supersedes D5 (a new TA ho
 `docs/free5gc-ta-tandem-integration.md` step 2: overwrite every entry with an empty value, then delete
 the home DID at the DID service, then empty the phonebook entry. The envelope stays for live values (the TA
 does not define a value format).
+
+**D43. The TA's category key `[0]` is the TA's, not ours (2026-12-20).**
+When the TA creates an owner it writes key `[0]` = value `[0]` into category 0 and into each admin data
+category 1-4 (`trust-anchor/src/api/rpc.rs`, `add_owner`). `tastore.List` skips that key, so no caller
+decodes, changes or deletes it. Why: before, `provision.Delete` listed it as "legacy data" and overwrote it
+with an empty value on every subscriber delete; after 9.8 the strict reader refused it and the delete failed
+(500). Seen in the lab on the UE-takeover run. Subscribers deleted before this fix have the key emptied;
+they are gone anyway.
