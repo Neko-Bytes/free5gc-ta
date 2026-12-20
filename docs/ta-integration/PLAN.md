@@ -4,8 +4,8 @@
 talk to the trust anchor (TA). It replaces the two diverged copies in
 `NFs/udr/internal/{ta,ta-pb,database/tadb}` and `webconsole/backend/{ta,ta-pb}`.
 
-Branch: `feature/ta-sdk` in free5gc, `NFs/udr` and `webconsole` (made from `feature/ta-integration`).
-Module path: `github.com/Neko-Bytes/free5gc-ta/tasdk` (UDR/webconsole will use it with a `replace` line).
+Branch: `feature/ta-sdk` in free5gc, `NFs/udr`, `NFs/pcf` and `webconsole` (made from `feature/ta-integration`).
+Module path: `github.com/Neko-Bytes/free5gc-ta/tasdk` (UDR, PCF and the webconsole use it with a `replace` line).
 
 ## Why it is built like this
 
@@ -30,6 +30,9 @@ Where a future change goes:
 | Order of writes when adding/deleting a subscriber | `provision` |
 
 ## Phases and steps
+
+Phases 1-8 are history: they describe the plaintext legacy setup, which phase 9
+replaced (mTLS, home DIDs, legacy code removed). Read them for the why, not for the current code.
 
 Legend: `[x]` done, `[ ]` open. Each phase ends with `gofmt -l .` empty,
 `go vet ./...` and `go test -race ./...` green.
@@ -92,7 +95,7 @@ them with `errors.Is`, table-driven tests, `bufconn` (in-memory gRPC server).
       for a deleted subscriber had answered 403; now 404 (unit tests; not reproduced in the lab, the AMF
       did not send it again)
 - [x] ~~Known limit: identity lookup by GPSI does not work~~ Fixed in phase 10: GPSI index (decisions D34)
-- [ ] Known limit: delete + re-create of a SUPI within the UDR phonebook cache TTL (decisions D24)
+- [x] Known limit: delete + re-create of a SUPI within the UDR phonebook cache TTL (decisions D24; fixed in 9.6)
 
 ### Phase 6: webconsole on tasdk (`provision`)
 - [x] `tasdk/provision` + schema items and webconsole collections (step 6a). Create: owner → data →
@@ -230,7 +233,7 @@ Target = what the TA repo defines for a core: profile `trust-anchor/config/TANDE
       Run against the operator lab: create, `#udr` reads through the admin link, enrollment key refused, delete
 - [x] 9.5 UDR, PCF, webconsole on mTLS (webconsole also `didService`, `enrollmentKeyFile`); `config/*.yaml`.
       NF binaries against the operator lab: run in 9.7
-- [x] 9.6 Phonebook cache invalidated by `subscribe_value_updates` (fixes D24); revoked key = stop, no retry
+- [x] 9.6 Phonebook cache invalidated by `subscribe_value_updates` (fixes D24); revoked key = stop, no retry (lab-tested with `#udr`, D44)
       (2026-12-20; lab: deleted UE rejected 1 s after the delete). Not done: a clearer hint for a key the TA
       refuses at the handshake (it looks like "TA unavailable", the TA does not say more)
 - [x] 9.7 Container lab against the operator lab: provision, register, session, ping, delete (2026-12-20).

@@ -278,3 +278,22 @@ decodes, changes or deletes it. Why: before, `provision.Delete` listed it as "le
 with an empty value on every subscriber delete; after 9.8 the strict reader refused it and the delete failed
 (500). Seen in the lab on the UE-takeover run. Subscribers deleted before this fix have the key emptied;
 they are gone anyway.
+
+**D44. A revoked NF key: two client-side outcomes, and we keep the TA's rule (2026-12-20).**
+Tested in the container lab: `#udr` removed from the core's DID document as in the TA's
+`docs/did-service.md`, "Revoking an NF key". The TA revoked UDR's open connection within 1 s
+(`[DID-REFRESH] revoked the connection ... closed in 10 s`), and every registration failed from then on.
+What UDR sees depends on timing:
+- A call inside the 10 s grace time gets `UNAUTHENTICATED` ("... is no longer an authentication key of
+  ..."). The latch in `taconn` (9.6) then refuses every later call, and the phonebook watch stops. With the
+  key back in the document, UDR stays refused until it is restarted. Seen in the lab.
+- No call in that time: the TA closes the connection, and gRPC reconnects. The TA finishes TLS, checks
+  the DID, and drops the TCP connection without a TLS alert or gRPC status
+  (`trust-anchor/src/api/mtls.rs`, `incoming`/`handshake`). The client sees `Unavailable` ("connection
+  reset", "server preface"), the same as a TA that is down, and keeps retrying. With the key back, UDR
+  recovered by itself about 7 s later. Seen in the lab.
+Decision: keep the latch. The TA's integration doc says a client must not retry after `UNAUTHENTICATED`,
+and TANDEM's `taclient` does the same (`ErrRevoked`). We do not guess "revoked" from a reset connection:
+that would be a heuristic on transport errors. Open question for the TA team: should the TA send a TLS
+alert (or another signal) when it rejects a certificate at the handshake, so clients can tell a revoked
+key from a TA that is down?

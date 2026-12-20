@@ -605,3 +605,18 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
   stays where it is.
 - Limits: one client, one link, sequential calls, TA on the same host; not measured under parallel load or with
   many owners. Clean-up: both test keys emptied, the home DID deleted (owner 8 stays, the TA keeps owners).
+
+## 2026-12-20 — Lab test: revoking `#udr` (D44); doc clean-up
+
+- Container lab, one new subscriber, baseline registration with two PDU sessions and ping ok.
+- `#udr` removed with `scripts/core_did_document.py pcf webconsole ...` (TA doc procedure). The TA revoked
+  UDR's connection within 1 s. Registration failed (`CONGESTION`: UDR 500).
+- Run 1, no UDR call in the 10 s grace time: UDR saw only `Unavailable` (the TA drops the handshake).
+  `#udr` put back: UDR recovered by itself, registration ok again.
+- Run 2, registration 1 s after the revocation: UDR got `UNAUTHENTICATED`, the latch fired, the phonebook
+  watch stopped. `#udr` put back: UDR still refused (as designed). After `docker compose restart
+  free5gc-udr`: connected, registration with two PDU sessions ok.
+- Afterwards: the DID document is byte-identical to the backup; the subscriber is deleted (204).
+- Docs: stale legacy wording fixed in `PLAN.md` (history note), `go-concepts.md`, `tasdk.md` (startup
+  check is `add_owner`); `notes/trust-anchor.md` sections 8-9 and `notes/tandem.md` table rewritten.
+- Not tested: revoking `#pcf` or `#webconsole`; a revocation the DID service cannot report to the TA (T + A).

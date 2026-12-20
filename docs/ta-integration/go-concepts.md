@@ -92,10 +92,11 @@ describes the functions and messages. Errors come with a **status code** (e.g. `
 others never do (wrong identity). `taconn.DialWithRetry` retries only the first kind.
 
 **Idempotent.** Doing it twice has the same effect as doing it once (a read, a PUT of the same
-value). Only idempotent calls are safe to repeat blindly. `AddOwner` on the legacy listener is
-NOT idempotent: every call creates a new owner.
+value). Only idempotent calls are safe to repeat blindly. `add_owner` over mTLS is idempotent:
+the same DID always gets the same owner, so `taconn.Dial` can retry it.
 
-**Tombstone.** A marker that says "deleted", used when a store cannot really delete.
+**Tombstone.** A marker that says "deleted", used when a store cannot really delete. The TA has
+no delete, so tasdk writes an empty value as its tombstone, as the TA documents (decisions D42).
 
 **Cache with TTL.** A copy kept in memory for a limited time (time to live), to avoid asking
 the database every time. → `directory`, 30 seconds.

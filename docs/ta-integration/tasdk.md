@@ -32,15 +32,16 @@ Read the packages from the bottom up, in this order.
     `ErrNotFound`, `ErrInternal`, `ErrInvalidConfig`.
 - **Important rules:**
   - A missing key is not an error: `Read` returns empty bytes.
-  - `Dial` checks at startup that the owner exists (`get_map`), so a wrong config fails early.
+  - `Dial` binds the key to its owner at startup (`add_owner`), so a wrong key or DID fails early.
   - `DialWithRetry` does not retry `ErrUnauthenticated` or `ErrInvalidConfig`: waiting cannot fix them.
   - After the first `UNAUTHENTICATED` answer a Conn refuses every later call itself, without asking the
     TA (`revoked`). Why: the TA then no longer accepts the key (revoked), and a client must not retry
     with it (`trust-anchor/docs/free5gc-ta-tandem-integration.md`, "Timing"). Restart with a valid key.
-  - The owner check at startup (`establish`, a `GetMap`) retries only `ErrUnavailable`. Any other answer
-    means the TA refused the owner and becomes `ErrUnauthenticated`. Why: the real TA answers an
-    unknown caller with INTERNAL (`trust-anchor/src/api/rpc.rs`, `get_map`), and a wrong
-    admin-owner-id must stop the start, not retry for ever. The fake TA in `conn_test.go` answers the same way.
+    The latch fires only if a call reaches the TA in the 10 s before it closes the revoked connection;
+    after that the TA drops new connections at the handshake, which looks like `ErrUnavailable` (D44).
+  - The owner check at startup (`establish`, an `add_owner`) retries only `ErrUnavailable`. Any other
+    answer means the TA refused the key and becomes `ErrUnauthenticated`: a wrong key must stop the
+    start, not retry for ever. The fake TA in `conn_test.go` answers the same way.
   - `MTLSAuth` accepts the TA only if its certificate's single `did:` SAN URI is `TADID` and its key
     is the key in that DID. `TADID` comes from config, never from `get_ta_id` (the answer would come
     over the connection it has to vouch for). No CA and no host name check: the TA's certificate is

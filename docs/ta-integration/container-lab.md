@@ -100,8 +100,12 @@ Checks that prove the TA path (done 2026-12-10):
 
 - The DID service's internal API has no authentication: only the operator lab's network and the host's
   `127.0.0.1` reach it (TA doc). The private keys in `generated/keys/` are lab keys.
-- A key that is not in the core's DID document: the NF keeps retrying with "server preface: EOF"; the TA
-  log names the reason (`certificate key is not an authentication key`).
+- A key that is not in the core's DID document: the NF keeps retrying with "server preface: EOF" or
+  "connection reset"; the TA log names the reason (`certificate key is not an authentication key`).
+- Revoking an NF key (tested 2026-12-20 with `#udr`, D44): the UE is rejected (`CONGESTION`) within
+  1-2 s. If UDR called the TA in the 10 s grace time, it logs `unauthenticated ... no longer an
+  authentication key` and then `the TA refused this key earlier`: restart it after the key is back. If not,
+  it logs only `trust anchor unavailable` and recovers by itself within seconds of the key coming back.
 - UDR and PCF forget a deleted subscriber at once through the TA's notifications. If that stream is down
   (log `[tasdk] phonebook watch: ...`), they may still use the old owner for up to 30 s (D24).
 - The TA keeps every owner forever: re-provisioning the same SUPI creates a new owner each time.
