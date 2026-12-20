@@ -20,7 +20,7 @@ const DefaultCallTimeout = 2 * time.Second
 type Config struct {
 	// Addr is the TA's gRPC address, e.g. "127.0.0.1:9000".
 	Addr string
-	// Auth selects how the client identifies itself, e.g. LegacyAuth{OwnerID: 1}.
+	// Auth selects how the client identifies itself: MTLSAuth (MTLSConfig.Auth).
 	Auth Auth
 	// CallTimeout limits every single RPC. 0 means DefaultCallTimeout.
 	CallTimeout time.Duration
@@ -285,21 +285,6 @@ func (c *Conn) WatchCategory(ctx context.Context, owner uint64, category byte,
 		}
 		onWrite(string(n.GetLocation().GetKey()))
 	}
-}
-
-// AddOwner registers a new owner and returns its ID. On the legacy listener every call
-// creates a new owner. Only provisioning code should call it (plan phase 6).
-func (c *Conn) AddOwner(ctx context.Context) (uint64, error) {
-	cctx, cancel := c.callCtx(ctx)
-	defer cancel()
-	res, err := c.rpc.AddOwner(cctx, &pb.AddOwner{})
-	if err != nil {
-		return 0, mapErr("add_owner", err)
-	}
-	if res.GetOwnerId() == 0 {
-		return 0, fmt.Errorf("taconn add_owner: %w: TA returned owner 0", ErrInternal)
-	}
-	return res.GetOwnerId(), nil
 }
 
 // Close releases the connection. Calls after Close fail.

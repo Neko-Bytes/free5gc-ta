@@ -51,7 +51,7 @@ var (
 // Entry is one phonebook value.
 type Entry struct {
 	OwnerID uint64 `json:"ownerId"`
-	// HomeDID is the subscriber's DID (plan phase 9). Empty until then.
+	// HomeDID is the subscriber's DID at the DID service (provision.HomeDIDs).
 	HomeDID string `json:"homeDid,omitempty"`
 }
 
@@ -249,17 +249,11 @@ type redactedError struct {
 func (r redactedError) Error() string { return strings.ReplaceAll(r.err.Error(), r.id, r.placeholder) }
 func (r redactedError) Unwrap() error { return r.err }
 
-// decodeEntry reads the current form {"ownerId":5,...} and the legacy form 5
-// (a bare number, written by the code before tasdk: NFs/udr/internal/ta/phonebook.go).
+// decodeEntry reads {"ownerId":5,"homeDid":"..."}.
 func decodeEntry(data []byte) (Entry, error) {
 	var e Entry
-	trimmed := strings.TrimSpace(string(data))
-	if strings.HasPrefix(trimmed, "{") {
-		if err := json.Unmarshal(data, &e); err != nil {
-			return Entry{}, fmt.Errorf("%w: %w", ErrBadEntry, err)
-		}
-	} else if err := json.Unmarshal(data, &e.OwnerID); err != nil {
-		return Entry{}, fmt.Errorf("%w: neither an object nor a number: %w", ErrBadEntry, err)
+	if err := json.Unmarshal(data, &e); err != nil {
+		return Entry{}, fmt.Errorf("%w: %w", ErrBadEntry, err)
 	}
 	if e.OwnerID == 0 {
 		return Entry{}, fmt.Errorf("%w: owner 0", ErrBadEntry)

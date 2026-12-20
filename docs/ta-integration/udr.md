@@ -26,7 +26,7 @@ MongoDB filter. Both `mongodb.MongoDbConnector` and `tasdkdb.Connector` implemen
 | `PatchDataToDBAndNotify` | apply a JSON Patch (RFC 6902); the record must exist |
 | `MergePatchDataToDB` | JSON merge patch (RFC 7396); missing record: no write, no error (like `mongoapi`) |
 | `JSONPatchExtendDataToDB` | JSON Patch on one field of the record (`operatorSpecificDataContainerMap`) |
-| `DeleteDataFromDB` / `DeleteOneFromDB` | write a tombstone; the second returns the error |
+| `DeleteDataFromDB` / `DeleteOneFromDB` | write an empty value (D42); the second returns the error |
 | `GetManyFromDB` | list by key prefix, then keep records that match the filter (`filter.go`) |
 | `GetManyFromDBWithArg` | same, with a collation: `IGNORE_CASE` compares strings without case |
 | `DeleteOwnerFromDB` | not supported: removing subscribers is the webconsole's job |

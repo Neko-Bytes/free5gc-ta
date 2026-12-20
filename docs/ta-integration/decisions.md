@@ -19,7 +19,8 @@ Why: one clear tombstone, a format version for future changes, readable records 
 The marker is `"tasdk"`, not `"v"`, because an old record could have its own `"v"` field.
 Cost: the old connector cannot read new values (switching back is one-way for new writes).
 
-**D5. New code reads old data.**
+**D5. New code reads old data.** *Superseded 2026-12-20 by D41 (PLAN.md 9.8): tasdk reads only its
+own envelope; the pre-tasdk forms are refused (`ErrBadValue`).*
 Why: UDR and the webconsole can move to tasdk at different times, with the data already in the TA.
 
 **D6. Schema v1 keeps the key names of provisioned data and fixes broken keys.**

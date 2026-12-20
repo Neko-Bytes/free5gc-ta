@@ -34,7 +34,7 @@ func (m *MemBackend) SetErr(err error) {
 	m.err = err
 }
 
-// SetRaw stores bytes as they are, without envelope (to simulate legacy data).
+// SetRaw stores bytes as they are, without envelope (to simulate foreign or broken data).
 func (m *MemBackend) SetRaw(l taconn.Location, value []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

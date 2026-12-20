@@ -18,12 +18,20 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
 )
+
+// testCategory is a category of the client's own owner, unused by the core.
+const testCategory = 0x7f
+
+func unique(prefix string) string {
+	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
+}
 
 func mtlsConfig(t *testing.T, key ed25519.PrivateKey, taDID string) taconn.Config {
 	t.Helper()

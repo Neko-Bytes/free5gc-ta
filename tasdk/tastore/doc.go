@@ -3,7 +3,7 @@
 //
 // Layering:
 //
-//	Store   (this package: envelope, tombstones, per-key locks)
+//	Store   (this package: envelope, deletes, per-key locks)
 //	  │ uses
 //	Backend (interface: Read / Write / ListCategory on raw bytes)
 //	  ├── *taconn.Conn  (the real TA)
@@ -12,12 +12,9 @@
 // Every value is written as an envelope:
 //
 //	{"tasdk":1,"t":"authSubs","d":{...the record...}}   a record
-//	{"tasdk":1,"del":true}                               a deleted record (tombstone)
 //
-// The TA has no delete call, so deleting means writing a tombstone. Its history stays
-// in the TA's audit log.
-//
-// Values written by the older code (before tasdk) are still readable ("legacy"): raw
-// JSON is returned as is, and the old tombstones "" (UDR) and empty bytes (webconsole)
-// count as not found. So UDR and webconsole can move to tasdk at different times.
+// The TA has no delete call: deleting writes an empty value, as the TA documents
+// (decisions D42). Its history stays in the TA's audit log. Any other value is
+// ErrBadValue: tasdk is the only writer of these keys (the pre-tasdk forms were
+// dropped in PLAN.md 9.8).
 package tastore

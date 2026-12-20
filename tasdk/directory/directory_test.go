@@ -72,19 +72,10 @@ func TestLookupMissing(t *testing.T) {
 	}
 }
 
-func TestReadsLegacyNumberEntry(t *testing.T) {
-	d, b, _ := newTestDirectory(Options{})
-	b.SetRaw(phonebookLoc(supi), []byte("7")) // written by the code before tasdk
-	e, err := d.Lookup(context.Background(), supi)
-	if err != nil || e.OwnerID != 7 {
-		t.Fatalf("Lookup legacy = (%+v, %v), want owner 7", e, err)
-	}
-}
-
 func TestBadEntries(t *testing.T) {
-	for _, raw := range []string{"0", `"abc"`, `{"ownerId":0}`, `[1]`} {
+	for _, raw := range []string{"7", `"abc"`, `{"ownerId":0}`, `[1]`} {
 		d, b, _ := newTestDirectory(Options{})
-		b.SetRaw(phonebookLoc(supi), []byte(raw))
+		b.SetRaw(phonebookLoc(supi), []byte(`{"tasdk":1,"t":"phonebookEntry","d":`+raw+`}`))
 		if _, err := d.Lookup(context.Background(), supi); !errors.Is(err, ErrBadEntry) {
 			t.Errorf("Lookup(%s) error = %v, want ErrBadEntry", raw, err)
 		}
@@ -176,12 +167,14 @@ func TestForget(t *testing.T) {
 }
 
 func TestList(t *testing.T) {
-	d, b, _ := newTestDirectory(Options{})
+	d, _, _ := newTestDirectory(Options{})
 	ctx := context.Background()
 	if err := d.Register(ctx, "imsi-1", Entry{OwnerID: 10}); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	b.SetRaw(phonebookLoc("imsi-2"), []byte("11")) // legacy
+	if err := d.Register(ctx, "imsi-2", Entry{OwnerID: 11}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
 	if err := d.Register(ctx, "imsi-3", Entry{OwnerID: 12}); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
@@ -243,7 +236,7 @@ func TestRemoveDuringLookupDoesNotCacheTheOldEntry(t *testing.T) {
 	ctx := context.Background()
 	b := &pausingBackend{MemBackend: tastore.NewMemBackend(),
 		reached: make(chan struct{}), release: make(chan struct{})}
-	b.SetRaw(phonebookLoc(supi), []byte(`{"ownerId":7}`))
+	b.SetRaw(phonebookLoc(supi), []byte(`{"tasdk":1,"t":"phonebookEntry","d":{"ownerId":7}}`))
 	d := New(tastore.New(b), core, Options{CacheTTL: time.Hour})
 
 	done := make(chan error, 1)

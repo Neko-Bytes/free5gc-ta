@@ -13,7 +13,7 @@ import (
 const formatVersion = 1
 
 var (
-	// ErrNotFound: the key does not exist or holds a tombstone.
+	// ErrNotFound: the key does not exist or was deleted (an empty value, decisions D42).
 	ErrNotFound = errors.New("tastore: not found")
 	// ErrBadValue: the stored bytes or the data to store are not usable.
 	ErrBadValue = errors.New("tastore: bad value")
@@ -24,10 +24,9 @@ var (
 // The marker field is called "tasdk" and not "v": a record from the old code could
 // itself have a top-level "v" field and would then be mistaken for an envelope.
 type envelope struct {
-	Marker  *int            `json:"tasdk"`         // pointer: nil means "field absent"
-	Type    string          `json:"t,omitempty"`   // e.g. "authSubs"; for humans and checks
-	Deleted bool            `json:"del,omitempty"` // tombstone
-	Data    json.RawMessage `json:"d,omitempty"`   // the record, JSON
+	Marker *int            `json:"tasdk"`       // pointer: nil means "field absent"
+	Type   string          `json:"t,omitempty"` // e.g. "authSubs"; for humans and checks
+	Data   json.RawMessage `json:"d,omitempty"` // the record, JSON
 }
 
 // encodeRecord wraps JSON data. data must be valid JSON (json.Marshal checks a RawMessage).
@@ -43,46 +42,34 @@ func encodeRecord(typ string, data []byte) ([]byte, error) {
 	return out, nil
 }
 
-// encodeTombstone returns the stored form of a deleted record.
-func encodeTombstone() []byte {
-	v := formatVersion
-	out, _ := json.Marshal(envelope{Marker: &v, Deleted: true}) // cannot fail: no RawMessage
-	return out
-}
-
 // decode turns stored bytes back into the record's JSON data.
 //
-// It returns ErrNotFound for: no bytes, the legacy tombstone "" and null, and an
-// envelope tombstone. Anything that is not an envelope is legacy data and is returned
-// unchanged.
+// No bytes (a missing key or a deleted record) is ErrNotFound. Anything that is not an
+// envelope with data is ErrBadValue: tasdk is the only writer of these keys.
 func decode(raw []byte) ([]byte, error) {
 	trimmed := bytes.TrimSpace(raw)
-	switch string(trimmed) {
-	case "", `""`, "null":
+	if len(trimmed) == 0 {
 		return nil, ErrNotFound
 	}
-
 	var env envelope
 	if err := json.Unmarshal(trimmed, &env); err != nil || env.Marker == nil {
-		// Not a JSON object, or an object without our marker: legacy data.
-		return raw, nil
+		return nil, fmt.Errorf("%w: not a tasdk envelope", ErrBadValue)
 	}
 	if *env.Marker != formatVersion {
 		return nil, fmt.Errorf("%w: envelope version %d, this code reads %d", ErrBadValue, *env.Marker, formatVersion)
 	}
-	if env.Deleted || len(env.Data) == 0 {
-		return nil, ErrNotFound
+	if len(env.Data) == 0 {
+		return nil, fmt.Errorf("%w: envelope without data", ErrBadValue)
 	}
 	return env.Data, nil
 }
 
 // sameRecord reports whether raw already stores data as a live record of type typ, so
-// writing it again would change nothing. Legacy values, tombstones and other types are
-// not the same: writing them changes the stored form.
+// writing it again would change nothing. Other types are not the same.
 func sameRecord(raw []byte, typ string, data []byte) bool {
 	var env envelope
 	if err := json.Unmarshal(bytes.TrimSpace(raw), &env); err != nil || env.Marker == nil ||
-		*env.Marker != formatVersion || env.Deleted || env.Type != typ {
+		*env.Marker != formatVersion || env.Type != typ {
 		return false
 	}
 	return jsonEqual(env.Data, data)

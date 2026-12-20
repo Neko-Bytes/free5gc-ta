@@ -200,7 +200,7 @@ func TestAddOwnerError(t *testing.T) {
 }
 
 func TestPutReplacesItemSetAndKeepsOtherRecords(t *testing.T) {
-	p, ta, store := newTest(t)
+	p, _, store := newTest(t)
 	ctx := context.Background()
 	s, err := p.Create(ctx, supi, sample())
 	if err != nil {
@@ -211,7 +211,10 @@ func TestPutReplacesItemSetAndKeepsOtherRecords(t *testing.T) {
 	if _, err := store.Put(ctx, runtime, "authStatus", []byte(`{"success":true}`)); err != nil {
 		t.Fatal(err)
 	}
-	ta.SetRaw(taconn.Location{Owner: s.Owner, Category: schema.CatSubscriptionData, Key: "smData_20893"}, []byte(`{"old":true}`))
+	old := tastore.Key{Owner: s.Owner, Category: schema.CatSubscriptionData, Name: "smData_20893"}
+	if _, err := store.Put(ctx, old, "smData", []byte(`{"old":true}`)); err != nil {
+		t.Fatal(err)
+	}
 	// Another PLMN whose ID starts with the same digits must not be touched.
 	other := tastore.Key{Owner: s.Owner, Category: schema.CatSubscriptionData, Name: "smData_208930/1-010203"}
 	if _, err := store.Put(ctx, other, "smData", []byte(`{}`)); err != nil {

@@ -16,12 +16,11 @@ Read the packages from the bottom up, in this order.
   into a few error kinds.
 - **Main parts:**
   - `Config{Addr, Auth, CallTimeout}`, `Dial` (one attempt), `DialWithRetry` (keeps trying).
-  - `Conn.Read`, `Write`, `ListCategory`, `AddOwner`, `OwnerID`, `TaID`, `Close`.
+  - `Conn.Read`, `Write`, `ListCategory`, `OwnerID`, `TaID`, `Close`.
   - `Conn.WatchCategory(owner, category, onSubscribed, onWrite)`: one `subscribe_value_updates` stream,
     blocks until it ends (no deadline). `onSubscribed` runs when the TA accepted it (headers);
     `onWrite` gets each written key. Stream closed by the TA = `ErrUnavailable`, `access_lost` = `ErrDenied`.
   - `Auth`: how the caller proves who it is.
-    - `LegacyAuth{OwnerID: 1}`: sends the owner ID as `id-bin` metadata to the TA's plaintext listener.
     - `MTLSAuth{Key, DID, TADID}` (phase 9): TLS 1.3 to the TA's mTLS listener with a self-signed
       certificate for `DID` (default: the `did:key` of `Key`). `establish` calls `add_owner`, which
       returns the owner bound to that DID. Contract: `trust-anchor/docs/mtls-clients.md`.
@@ -61,17 +60,18 @@ Read the packages from the bottom up, in this order.
 - **Main parts:**
   - `Store` with `Get`, `Put` (returns *created*), `Delete` (returns *existed*), `List(prefix)`, `Update`.
   - `Backend` interface below it: the real `*taconn.Conn` or the fake `*MemBackend`.
-  - The envelope: `{"tasdk":1,"t":type,"d":data}`; tombstone `{"tasdk":1,"del":true}`.
+  - The envelope: `{"tasdk":1,"t":type,"d":data}`. A deleted record is an empty value (D42).
 - **Important rules:**
-  - `ErrNotFound` for: empty bytes, the old tombstones `""` and `null`, and the new tombstone.
-  - Values without the envelope (written by the old code) are returned unchanged.
+  - `ErrNotFound` for empty bytes only (a missing key or a deleted record).
+  - Any other value without an envelope with data is `ErrBadValue`: tasdk is the only writer. The
+    pre-tasdk forms (raw JSON, `""`, `{"del":true}` tombstones) were dropped in PLAN.md 9.8.
   - Errors from the TA are passed on, never turned into `ErrNotFound`.
   - `Update` holds a lock for that one key during read-modify-write (`internal/keylock`). Limit: only inside one process.
   - Nothing is written when nothing changes (every TA write stays in the audit log forever):
     `Delete` of a missing record; `Put`/`Update` with data JSON-equal to the stored record of the same
-    type (key order does not count). Legacy values are still rewritten once, as an envelope.
+    type (key order does not count).
   - An `UpdateFunc` that returns `nil` data leaves the record as it is (no write, no error).
-- **Tests:** `envelope_test.go` (every accepted format), `store_test.go` (50 parallel updates lose nothing; unchanged data is not written).
+- **Tests:** `envelope_test.go` (accepted and refused formats), `store_test.go` (50 parallel updates lose nothing; unchanged data is not written).
 
 ## schema — where each kind of data lives
 
@@ -95,7 +95,7 @@ Read the packages from the bottom up, in this order.
 
 - **Job:** map a subscriber (SUPI) to its TA owner.
 - **Main parts:** `Lookup`, `Register` (fails with `ErrExists` if present), `Remove`, `Forget`, `List`.
-  Stored value: `{"ownerId":7,"homeDid":""}`; the old bare number `7` is still readable.
+  Stored value: `{"ownerId":7,"homeDid":"did:web:...:ue:<id>"}`.
   GPSI index (`gpsi.go`, decisions D34): `LookupGPSI`, `RegisterGPSI` (fails with `ErrGPSITaken` if
   another SUPI has it; same SUPI writes nothing), `RemoveGPSI` (only its own entry), `CheckGPSI`.
   Key `gpsi-map/<GPSI>` → `{"supi"}`, no cache. `List` does not include GPSI entries.
@@ -113,7 +113,7 @@ Read the packages from the bottom up, in this order.
     during a `Forget` does not cache its answer (counter `gen`), so a removed entry cannot come back.
   - Error texts never contain the SUPI: the phonebook key `ue-map/<SUPI>` that tastore and taconn
     print is replaced with `<supi>` (`redact`); `errors.Is` still works.
-- **Tests:** `directory_test.go` (cache expiry with a fake clock, legacy values, parallel lookups,
+- **Tests:** `directory_test.go` (cache expiry with a fake clock, bad entries, parallel lookups,
   Remove during a Lookup, no SUPI in errors).
 
 ## provision — add, replace, delete whole subscribers
@@ -180,6 +180,8 @@ Read the packages from the bottom up, in this order.
 
 ## interop — tests against a real TA
 
-- **Job:** check that the real TA behaves as tasdk assumes (5 tests).
+- **Job:** check the mTLS contract of the real TA (`trust-anchor/docs/mtls-clients.md`): the same key
+  gives the same owner, a wrong `TADID` is refused (`mtls_test.go`, 2 tests). The legacy-listener
+  tests were removed in PLAN.md 9.8; the end-to-end proof is the container lab.
 - Run only with `go test -tags=interop ./interop/` and a running TA (see [howto.md](howto.md)).
-- Each run leaves one new owner and a few values in category `0x7f` in the TA's audit log.
+- Each run binds one fresh key to a new owner and writes one value into its category `0x7f`.

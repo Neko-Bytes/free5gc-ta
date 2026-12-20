@@ -94,7 +94,7 @@ func (s *Store) Put(ctx context.Context, k Key, typ string, data []byte) (create
 	return !existed, nil
 }
 
-// Delete writes a tombstone. existed is false if there was nothing to delete; then
+// Delete writes an empty value. existed is false if there was nothing to delete; then
 // nothing is written (every TA write is a permanent audit-log entry).
 func (s *Store) Delete(ctx context.Context, k Key) (existed bool, err error) {
 	unlock := s.locks.Lock(k)

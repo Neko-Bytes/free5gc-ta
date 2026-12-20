@@ -235,9 +235,9 @@ Target = what the TA repo defines for a core: profile `trust-anchor/config/TANDE
       refuses at the handshake (it looks like "TA unavailable", the TA does not say more)
 - [x] 9.7 Container lab against the operator lab: provision, register, session, ping, delete (2026-12-20).
       Second PDU session not re-run (scratch body had the wrong DNN for slice 112233, not a TA problem)
-- [ ] 9.8 Remove legacy: `LegacyAuth`, `Conn.AddOwner`, legacy interop tests, legacy value readers (D5,
-      bare-number phonebook), tombstone decoding. Done already (2026-12-20): `--migrate-mongo-to-ta`,
-      `test/trustanchor.go` TA seeding (`test.sh` not maintained)
+- [x] 9.8 Remove legacy: `LegacyAuth` (now a test-only fake identity), `Conn.AddOwner`, legacy interop
+      tests, legacy value readers (D5, bare-number phonebook), tombstone decoding; earlier the same day:
+      `--migrate-mongo-to-ta`, `test/trustanchor.go` TA seeding (2026-12-20)
 - [ ] Later: UE takeover (TA doc step 3); D39 measurement (cross-owner write cost)
 
 ## Open decisions

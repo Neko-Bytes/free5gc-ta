@@ -75,21 +75,12 @@ func TestDelete(t *testing.T) {
 	}
 }
 
-func TestReadsLegacyData(t *testing.T) {
+// A value not written by tasdk is an error, not data and not "not found".
+func TestForeignValueIsBadValue(t *testing.T) {
 	s, b := newTestStore()
-	ctx := context.Background()
-
-	// Written by today's code, without envelope.
 	b.SetRaw(authKey.location(), []byte(`{"sequenceNumber":"000000000001"}`))
-	got, err := s.Get(ctx, authKey)
-	if err != nil || string(got) != `{"sequenceNumber":"000000000001"}` {
-		t.Fatalf("Get legacy = (%q, %v)", got, err)
-	}
-
-	// Deleted by today's UDR (stores "").
-	b.SetRaw(authKey.location(), []byte(`""`))
-	if _, err := s.Get(ctx, authKey); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("Get legacy tombstone error = %v, want ErrNotFound", err)
+	if _, err := s.Get(context.Background(), authKey); !errors.Is(err, ErrBadValue) {
+		t.Fatalf("Get = %v, want ErrBadValue", err)
 	}
 }
 
@@ -107,7 +98,7 @@ func TestBackendErrorIsNotNotFound(t *testing.T) {
 }
 
 func TestList(t *testing.T) {
-	s, b := newTestStore()
+	s, _ := newTestStore()
 	ctx := context.Background()
 	put := func(name, data string) {
 		t.Helper()
@@ -121,14 +112,13 @@ func TestList(t *testing.T) {
 	if _, err := s.Delete(ctx, Key{Owner: 7, Category: 0x03, Name: "smData_20893_gone"}); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	b.SetRaw(taconn.Location{Owner: 7, Category: 0x03, Key: "smData_legacy"}, []byte(`{"a":3}`))
 
 	got, err := s.List(ctx, 7, 0x03, "smData_")
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(got) != 2 || string(got["smData_20893"]) != `{"a":1}` || string(got["smData_legacy"]) != `{"a":3}` {
-		t.Errorf("List = %v, want smData_20893 and smData_legacy only", stringMap(got))
+	if len(got) != 1 || string(got["smData_20893"]) != `{"a":1}` {
+		t.Errorf("List = %v, want smData_20893 only", stringMap(got))
 	}
 }
 
@@ -237,18 +227,6 @@ func TestUnchangedDataIsNotWritten(t *testing.T) {
 	}
 	if b.Writes() != writes {
 		t.Errorf("changed Puts: %d writes, want %d", b.Writes(), writes)
-	}
-}
-
-// Legacy (pre-envelope) data is rewritten even if equal: the stored form changes.
-func TestLegacyDataIsRewrittenAsEnvelope(t *testing.T) {
-	s, b := newTestStore()
-	b.SetRaw(authKey.location(), []byte(`{"a":1}`))
-	if _, err := s.Put(context.Background(), authKey, "authSubs", []byte(`{"a":1}`)); err != nil {
-		t.Fatal(err)
-	}
-	if b.Writes() != 1 {
-		t.Errorf("legacy record: %d writes, want 1", b.Writes())
 	}
 }
 

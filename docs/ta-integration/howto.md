@@ -53,19 +53,23 @@ docker compose logs trust-anchor | grep 'TA DID'   # goes into taDid of every NF
 cd free5gc/tasdk && go test -tags=interop -count=1 -v ./interop/
 ```
 
-- Optional: `TA_ADDR=host:port` and `TA_ADMIN_OWNER=1`.
-- Each run leaves one new owner and a few test values in the TA. They cannot be deleted.
+- Needs `TA_DID` (the TA's did:key, `docker compose logs trust-anchor | grep 'TA DID'`) and
+  `TA_MTLS_ADDR` (operator lab: `127.0.0.1:9446`); without `TA_DID` the tests are skipped.
+- Each run leaves one new owner and one test value in the TA. They cannot be deleted.
 
 ## Run UDR on the TA
 
 1. `free5gc/config/udrcfg.yaml` has `dbConnectorType: trust-anchor` (this is the default in this fork;
-   `trust-anchor-sdk` means the same). Keep `trustAnchor.addr`; the other `trustAnchor` lines are optional.
+   `trust-anchor-sdk` means the same). `trustAnchor` needs `addr`, `keyFile`, `did`, `taDid` (the
+   operator lab's values are in the file); `callTimeout` and `phonebookCacheTtl` are optional.
 2. Build: `cd free5gc && make udr`.
 3. Start the core as usual (`./run.sh`), or UDR alone: `./bin/udr -c ./config/udrcfg.yaml`.
 4. In the UDR log, look for:
    - `[tasdk] connecting to trust anchor at ...`
    - `[tasdk] trust anchor not reachable yet (attempt N)` while the TA is starting
    - `[tasdk] connected to trust anchor <TA ID>`, then `register to NRF successfully`
+   - `[tasdk] phonebook watch: ...` only if the TA's notification stream fails (the cache then
+     falls back to its TTL)
 
 UDR alone still needs NRF to register; NRF needs MongoDB (`config/nrfcfg.yaml`).
 
@@ -83,12 +87,12 @@ UDR alone still needs NRF to register; NRF needs MongoDB (`config/nrfcfg.yaml`).
 
 ## Run the webconsole against the TA
 
-1. `config/webuicfg.yaml`: `trustAnchor` with `addr`, `keyFile`, `did`, `taDid` (required); optional `callTimeout`.
-   Creating subscribers on the operator lab needs home DIDs (PLAN.md phase 9.4, not built yet).
+1. `config/webuicfg.yaml`: `trustAnchor` with `addr`, `keyFile`, `did`, `taDid`, `didService`,
+   `enrollmentKeyFile` (required); optional `callTimeout`.
 2. Build: `cd free5gc && make webconsole`, then start it as usual.
 3. In its log: `[TA] connected to trust anchor TANDEM-Operator as owner 1`.
 4. Create a subscriber in the UI (or `POST /api/subscriber/...` with the login token in header `Token`).
-   Log: `[TA] created subscriber <SUPI> as owner <N>`.
+   Log: `[TA] created a subscriber as owner <N>` (no SUPI in logs); the DID service logs the new home DID.
 
 ## MongoDB mode
 

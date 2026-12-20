@@ -13,16 +13,12 @@ func TestDecode(t *testing.T) {
 		want    string // expected data, if wantErr is nil
 		wantErr error
 	}{
-		{"no bytes (missing key / webconsole tombstone)", "", "", ErrNotFound},
-		{"legacy UDR tombstone", `""`, "", ErrNotFound},
-		{"legacy null", "null", "", ErrNotFound},
-		{"legacy object", `{"sequenceNumber":"000000000001"}`, `{"sequenceNumber":"000000000001"}`, nil},
-		{"legacy object with its own v field", `{"v":1,"x":2}`, `{"v":1,"x":2}`, nil},
-		{"legacy JSON string (webconsole plmnId)", `"20893"`, `"20893"`, nil},
-		{"legacy JSON number (old phonebook)", `42`, `42`, nil},
+		{"no bytes (missing key / deleted)", "", "", ErrNotFound},
+		{"raw JSON without envelope", `{"sequenceNumber":"000000000001"}`, "", ErrBadValue},
+		{"object with its own v field", `{"v":1,"x":2}`, "", ErrBadValue},
+		{"JSON number", `42`, "", ErrBadValue},
 		{"envelope", `{"tasdk":1,"t":"authSubs","d":{"a":1}}`, `{"a":1}`, nil},
-		{"envelope tombstone", `{"tasdk":1,"del":true}`, "", ErrNotFound},
-		{"envelope without data", `{"tasdk":1,"t":"x"}`, "", ErrNotFound},
+		{"envelope without data", `{"tasdk":1,"t":"x"}`, "", ErrBadValue},
 		{"future envelope version", `{"tasdk":2,"d":{}}`, "", ErrBadValue},
 	}
 	for _, tc := range cases {
@@ -72,11 +68,5 @@ func TestEncodeRejectsBadData(t *testing.T) {
 		if _, err := encodeRecord("x", []byte(data)); !errors.Is(err, ErrBadValue) {
 			t.Errorf("encodeRecord(%q) error = %v, want ErrBadValue", data, err)
 		}
-	}
-}
-
-func TestTombstoneDecodesAsNotFound(t *testing.T) {
-	if _, err := decode(encodeTombstone()); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("decode(tombstone) error = %v, want ErrNotFound", err)
 	}
 }

@@ -562,3 +562,18 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
 - Checks: tasdk gofmt, vet, `go test -race ./...`, golangci-lint 0; UDR, PCF build, vet, race tests, lint 0
   (`tasdkdb`, `pkg`; `tadata`, `pkg`).
 - Not tested: an actual key revocation in the lab; a stream that the TA closes (only in the unit test).
+
+## 2026-12-20 — Phase 9.8: legacy code removed
+
+- `taconn`: `LegacyAuth` removed from the package; the plaintext fake TA in `conn_test.go` keeps a test-only
+  `idBinAuth` (same `id-bin` form). `Conn.AddOwner` removed (only `MTLSAuth.establish` calls the RPC).
+- `tastore.decode`: empty bytes = not found (D42); an envelope with data = the record; anything else
+  `ErrBadValue` (raw JSON, `""`, `null`, `{"del":true}`). `encodeTombstone` and the envelope's `del` field are gone.
+  `directory`: only `{"ownerId",...}` entries (bare numbers refused). D5 marked superseded.
+- `interop/interop_test.go` (legacy listener) deleted; `mtls_test.go` keeps its two helpers.
+- Checked first on the operator lab (scratch reader with UDR's key, no SUPIs printed): the core's phonebook
+  category held 6 values, all empty (deleted). No tombstones or raw values that the stricter reader would refuse.
+- Tests: legacy cases removed or turned into "refused" cases; UDR's connector tests seed envelopes (`seed`).
+- Checks: tasdk gofmt, vet (also `-tags interop`), `go test -race ./...`, golangci-lint 0 (also `--build-tags
+  interop`); UDR, PCF, webconsole vet and race tests ok; UDR `tasdkdb` lint 0.
+- Not run: the interop mTLS tests against the operator lab; the container lab after this change.

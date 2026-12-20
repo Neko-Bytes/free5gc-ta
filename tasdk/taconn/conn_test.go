@@ -24,24 +24,22 @@ import (
 type fakeTA struct {
 	pb.UnimplementedTrustAnchorServer
 
-	mu          sync.Mutex
-	taID        string
-	owners      map[uint64]bool   // owners that exist
-	data        map[string][]byte // "owner/cat/key" -> value
-	lastCaller  []uint64          // owner IDs seen in id-bin, in call order
-	readErr     error             // if set, Read returns it
-	blockReads  bool              // if set, Read waits until the client gives up
-	getMapErr   error             // if set, GetMap returns it
-	nextOwnerID uint64
-	watchKeys   []string // keys SubscribeValueUpdates reports
+	mu         sync.Mutex
+	taID       string
+	owners     map[uint64]bool   // owners that exist
+	data       map[string][]byte // "owner/cat/key" -> value
+	lastCaller []uint64          // owner IDs seen in id-bin, in call order
+	readErr    error             // if set, Read returns it
+	blockReads bool              // if set, Read waits until the client gives up
+	getMapErr  error             // if set, GetMap returns it
+	watchKeys  []string          // keys SubscribeValueUpdates reports
 }
 
 func newFakeTA() *fakeTA {
 	return &fakeTA{
-		taID:        "ta-test",
-		owners:      map[uint64]bool{1: true},
-		data:        map[string][]byte{},
-		nextOwnerID: 100,
+		taID:   "ta-test",
+		owners: map[uint64]bool{1: true},
+		data:   map[string][]byte{},
 	}
 }
 
@@ -171,15 +169,6 @@ func (f *fakeTA) GetCategory(ctx context.Context, req *pb.GetCategory) (*pb.GetC
 	return res, nil
 }
 
-func (f *fakeTA) AddOwner(context.Context, *pb.AddOwner) (*pb.AddOwnerResponse, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	id := f.nextOwnerID
-	f.nextOwnerID++
-	f.owners[id] = true
-	return &pb.AddOwnerResponse{OwnerId: id, TaId: f.taID}, nil
-}
-
 // startFakeTA runs f on an in-memory listener ("bufconn") and returns a Config that
 // connects to it. No network port is opened.
 func startFakeTA(t *testing.T, f *fakeTA) Config {
@@ -192,7 +181,7 @@ func startFakeTA(t *testing.T, f *fakeTA) Config {
 
 	return Config{
 		Addr:        "passthrough:///bufnet",
-		Auth:        LegacyAuth{OwnerID: 1},
+		Auth:        idBinAuth{OwnerID: 1},
 		CallTimeout: 300 * time.Millisecond,
 		extraDialOptions: []grpc.DialOption{
 			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
@@ -279,17 +268,6 @@ func TestListCategory(t *testing.T) {
 	}
 }
 
-func TestAddOwner(t *testing.T) {
-	c := dialFake(t, newFakeTA())
-	id, err := c.AddOwner(context.Background())
-	if err != nil {
-		t.Fatalf("AddOwner: %v", err)
-	}
-	if id != 100 {
-		t.Errorf("AddOwner = %d, want 100", id)
-	}
-}
-
 func TestReadPermissionDeniedMapsToErrDenied(t *testing.T) {
 	f := newFakeTA()
 	c := dialFake(t, f)
@@ -322,7 +300,7 @@ func TestCallTimeoutEndsSlowCall(t *testing.T) {
 
 func TestDialUnknownOwnerFails(t *testing.T) {
 	cfg := startFakeTA(t, newFakeTA())
-	cfg.Auth = LegacyAuth{OwnerID: 42} // does not exist in the fake
+	cfg.Auth = idBinAuth{OwnerID: 42} // does not exist in the fake
 	_, err := Dial(context.Background(), cfg)
 	if !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("Dial error = %v, want ErrUnauthenticated", err)
@@ -340,10 +318,10 @@ func TestDialEmptyTaIDFails(t *testing.T) {
 
 func TestDialInvalidConfig(t *testing.T) {
 	cases := map[string]Config{
-		"no addr":   {Auth: LegacyAuth{OwnerID: 1}},
+		"no addr":   {Auth: idBinAuth{OwnerID: 1}},
 		"no auth":   {Addr: "127.0.0.1:9000"},
-		"owner 0":   {Addr: "127.0.0.1:9000", Auth: LegacyAuth{}},
-		"neg. time": {Addr: "127.0.0.1:9000", Auth: LegacyAuth{OwnerID: 1}, CallTimeout: -1},
+		"owner 0":   {Addr: "127.0.0.1:9000", Auth: idBinAuth{}},
+		"neg. time": {Addr: "127.0.0.1:9000", Auth: idBinAuth{OwnerID: 1}, CallTimeout: -1},
 	}
 	for name, cfg := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -357,7 +335,7 @@ func TestDialInvalidConfig(t *testing.T) {
 func TestDialWithRetryGivesUpWhenContextEnds(t *testing.T) {
 	cfg := Config{
 		Addr:        "passthrough:///unreachable",
-		Auth:        LegacyAuth{OwnerID: 1},
+		Auth:        idBinAuth{OwnerID: 1},
 		CallTimeout: 100 * time.Millisecond,
 		extraDialOptions: []grpc.DialOption{
 			grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
@@ -380,7 +358,7 @@ func TestDialWithRetryGivesUpWhenContextEnds(t *testing.T) {
 
 func TestDialWithRetryStopsOnUnauthenticated(t *testing.T) {
 	cfg := startFakeTA(t, newFakeTA())
-	cfg.Auth = LegacyAuth{OwnerID: 42}
+	cfg.Auth = idBinAuth{OwnerID: 42}
 	attempts := 0
 	_, err := DialWithRetry(context.Background(), cfg, 10*time.Millisecond, func(int, error) { attempts++ })
 	if !errors.Is(err, ErrUnauthenticated) {
