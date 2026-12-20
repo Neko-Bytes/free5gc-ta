@@ -30,11 +30,14 @@ type Config struct {
 	Auth              taconn.Auth // the core's identity at the TA (taconn.MTLSAuth)
 	CallTimeout       time.Duration
 	PhonebookCacheTTL time.Duration
+	// WatchLog, if not nil, gets the errors of the phonebook watch (directory.StartWatch).
+	WatchLog func(err error)
 }
 
 type state struct {
-	conn   *taconn.Conn // nil in tests
-	reader *policydata.Reader
+	conn      *taconn.Conn // nil in tests
+	reader    *policydata.Reader
+	stopWatch func() // nil in tests
 }
 
 var current atomic.Pointer[state]
@@ -52,7 +55,9 @@ func Connect(ctx context.Context, cfg Config, onRetry func(attempt int, err erro
 	}
 	store := tastore.New(conn)
 	dir := directory.New(store, conn.OwnerID(), directory.Options{CacheTTL: cfg.PhonebookCacheTTL})
-	current.Store(&state{conn: conn, reader: policydata.NewReader(store, dir)})
+	// The webconsole changes the phonebook in another process: follow its writes (D24).
+	stop := dir.StartWatch(conn, 2*time.Second, cfg.WatchLog)
+	current.Store(&state{conn: conn, reader: policydata.NewReader(store, dir), stopWatch: stop})
 	return nil
 }
 
@@ -62,6 +67,7 @@ func Close() error {
 	if s == nil || s.conn == nil {
 		return nil
 	}
+	s.stopWatch()
 	return s.conn.Close()
 }
 
