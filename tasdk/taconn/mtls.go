@@ -55,6 +55,9 @@ func (a MTLSAuth) validate() error {
 	return nil
 }
 
+// Validate checks the settings without dialling (Dial checks them too).
+func (a MTLSAuth) Validate() error { return a.validate() }
+
 // did returns the DID this client presents.
 func (a MTLSAuth) did() string {
 	if a.DID != "" {

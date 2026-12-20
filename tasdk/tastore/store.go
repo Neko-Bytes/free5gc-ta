@@ -107,7 +107,9 @@ func (s *Store) Delete(ctx context.Context, k Key) (existed bool, err error) {
 		}
 		return false, err
 	}
-	if err := s.b.Write(ctx, k.location(), encodeTombstone()); err != nil {
+	// An empty value, as the TA documents a delete (decisions D42): the TA has no delete
+	// call, and an empty value reads like a key that was never written.
+	if err := s.b.Write(ctx, k.location(), []byte{}); err != nil {
 		return true, fmt.Errorf("tastore delete %s: %w", k, err)
 	}
 	return true, nil

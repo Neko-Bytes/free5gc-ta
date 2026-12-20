@@ -5,13 +5,14 @@
 //
 // The order of the steps matters, because the TA has no transactions:
 //
-//	Create: AddOwner -> write all data -> phonebook entry LAST.
+//	Create: new owner with home DID (Owners) -> write all data -> phonebook entry LAST.
 //	        The subscriber becomes visible to the UDR only when its data is complete.
 //	        If a step fails, the new owner stays in the TA without a phonebook entry:
 //	        invisible, but not reusable (the TA cannot delete owners).
-//	Delete: GPSI index entry -> clear all data -> phonebook entry LAST (same order as
-//	        the TA guide, step 2). If a step fails, the entry still points to the owner,
-//	        so a retry can finish.
+//	Delete: GPSI index entry -> clear all data (empty values) -> delete the home DID ->
+//	        phonebook entry LAST (the TA doc's order, free5gc-ta-tandem-integration.md
+//	        step 2). If a step fails, the entry still points to the owner, so a retry can
+//	        finish.
 //
 // The GPSI (Data.GPSI) is kept in two places that must agree: the subscriber's
 // identityData record and the GPSI index (directory). Create and Put claim the GPSI in
@@ -60,7 +61,7 @@ type identity struct {
 	GPSI string `json:"gpsi"`
 }
 
-// DefaultLinkWait is how long Create retries refused writes after AddOwner. The TA
+// DefaultLinkWait is how long Create retries refused writes after a new owner. The TA
 // builds the admin's links to a new owner in the background (TA guide, step 2).
 // Measured on the Docker TA: the link was usable after 1 ms.
 const DefaultLinkWait = 5 * time.Second
@@ -90,13 +91,6 @@ type Data struct {
 	GPSI *string
 }
 
-// OwnerAdder creates TA owners. *taconn.Conn implements it.
-type OwnerAdder interface {
-	AddOwner(ctx context.Context) (uint64, error)
-}
-
-var _ OwnerAdder = (*taconn.Conn)(nil)
-
 // Options tune a Provisioner. The zero value is fine.
 type Options struct {
 	// LinkWait: see DefaultLinkWait. 0 means DefaultLinkWait.
@@ -107,7 +101,7 @@ type Options struct {
 
 // Provisioner is safe for use by many goroutines.
 type Provisioner struct {
-	owners     OwnerAdder
+	owners     Owners
 	store      *tastore.Store
 	dir        *directory.Directory
 	linkWait   time.Duration
@@ -120,7 +114,7 @@ type Provisioner struct {
 }
 
 // New returns a Provisioner. dir must use the same store.
-func New(owners OwnerAdder, store *tastore.Store, dir *directory.Directory, opts Options) *Provisioner {
+func New(owners Owners, store *tastore.Store, dir *directory.Directory, opts Options) *Provisioner {
 	p := &Provisioner{owners: owners, store: store, dir: dir,
 		linkWait: opts.LinkWait, retryEvery: opts.retryEvery}
 	if p.linkWait <= 0 {
@@ -134,9 +128,10 @@ func New(owners OwnerAdder, store *tastore.Store, dir *directory.Directory, opts
 
 // Subscriber is a subscriber that exists in the phonebook.
 type Subscriber struct {
-	SUPI  string
-	Owner uint64
-	p     *Provisioner
+	SUPI    string
+	Owner   uint64
+	homeDID string // from the phonebook entry; Delete retires it
+	p       *Provisioner
 }
 
 // Lookup finds a subscriber. The error wraps ErrNotFound if it is not in the phonebook.
@@ -145,7 +140,7 @@ func (p *Provisioner) Lookup(ctx context.Context, supi string) (Subscriber, erro
 	if err != nil {
 		return Subscriber{}, err
 	}
-	return Subscriber{SUPI: supi, Owner: e.OwnerID, p: p}, nil
+	return Subscriber{SUPI: supi, Owner: e.OwnerID, homeDID: e.HomeDID, p: p}, nil
 }
 
 // List returns all subscribers, sorted by SUPI.
@@ -156,7 +151,7 @@ func (p *Provisioner) List(ctx context.Context) ([]Subscriber, error) {
 	}
 	out := make([]Subscriber, 0, len(entries))
 	for supi, e := range entries {
-		out = append(out, Subscriber{SUPI: supi, Owner: e.OwnerID, p: p})
+		out = append(out, Subscriber{SUPI: supi, Owner: e.OwnerID, homeDID: e.HomeDID, p: p})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SUPI < out[j].SUPI })
 	return out, nil
@@ -172,7 +167,7 @@ func (p *Provisioner) Create(ctx context.Context, supi string, d Data) (Subscrib
 
 // create is Create without the lock; the caller holds p.bySUPI for supi.
 func (p *Provisioner) create(ctx context.Context, supi string, d Data) (Subscriber, error) {
-	// Before AddOwner: a SUPI the phonebook refuses would leave a permanent, unused owner.
+	// Before a new owner: a SUPI the phonebook refuses would leave a permanent, unused owner.
 	if err := checkSUPI(supi); err != nil {
 		return Subscriber{}, fmt.Errorf("provision create: %w", err)
 	}
@@ -197,9 +192,9 @@ func (p *Provisioner) create(ctx context.Context, supi string, d Data) (Subscrib
 		return Subscriber{}, fmt.Errorf("provision create: %w", err)
 	}
 
-	owner, err := p.owners.AddOwner(ctx)
+	owner, homeDID, err := p.owners.NewOwner(ctx)
 	if err != nil {
-		return Subscriber{}, fmt.Errorf("provision create: add owner: %w", err)
+		return Subscriber{}, fmt.Errorf("provision create: new owner: %w", err)
 	}
 	if gpsi != "" {
 		if err := p.dir.RegisterGPSI(ctx, gpsi, supi); err != nil {
@@ -210,7 +205,7 @@ func (p *Provisioner) create(ctx context.Context, supi string, d Data) (Subscrib
 		return Subscriber{}, fmt.Errorf("provision create (owner %d, not registered): %w", owner, err)
 	}
 	// Last step: from now on the UDR can find the subscriber.
-	if err := p.dir.Register(ctx, supi, directory.Entry{OwnerID: owner}); err != nil {
+	if err := p.dir.Register(ctx, supi, directory.Entry{OwnerID: owner, HomeDID: homeDID}); err != nil {
 		return Subscriber{}, fmt.Errorf("provision create (owner %d): %w", owner, err)
 	}
 	return Subscriber{SUPI: supi, Owner: owner, p: p}, nil
@@ -386,7 +381,7 @@ func (s Subscriber) identityKey() tastore.Key {
 
 // Delete clears all data of the subscriber, then removes its phonebook entry.
 // existed is false if the subscriber was not in the phonebook.
-// The owner itself stays in the TA: the TA cannot delete owners.
+// The owner itself stays in the TA (the TA cannot delete owners); its home DID is deleted.
 func (p *Provisioner) Delete(ctx context.Context, supi string) (existed bool, err error) {
 	unlock := p.bySUPI.Lock(supi)
 	defer unlock()
@@ -419,6 +414,10 @@ func (p *Provisioner) Delete(ctx context.Context, supi string) (existed bool, er
 				return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
 			}
 		}
+	}
+	// From now on nobody can act as the owner (also not a UE that took it over).
+	if err := p.owners.Retire(ctx, s.homeDID); err != nil {
+		return true, fmt.Errorf("provision delete (owner %d): retire home DID: %w", s.Owner, err)
 	}
 	// Last step: the subscriber disappears for the UDR (after its phonebook cache TTL).
 	if err := p.dir.Remove(ctx, supi); err != nil {

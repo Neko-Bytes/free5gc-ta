@@ -12,9 +12,7 @@ MongoDB still holds").
 | `WebUI/ta_subscriber.go` | Subscriber ↔ TA: build records from the UI data, read them back, list, tenant, GPSI, map errors to HTTP |
 | `WebUI/api_webui.go` | The subscriber handlers use the TA only; the MongoDB calls are commented out |
 | `WebUI/api_verify.go`, `WebUI/api_charging.go` | Static IP check and charging list read the TA |
-| `WebUI/ta_migrate.go`, `WebUI/mongo_legacy.go` | One-off copy of MongoDB-only subscribers into the TA |
 | `webui_service/trust_anchor.go` | Connect to the TA in the background at start; close at stop; the migration command |
-| `server.go` (one level up) | Flags `--migrate-mongo-to-ta` and `--dry-run` |
 | `factory/config.go` | `trustAnchor` required: `addr`, `keyFile`, `did`, `taDid` (`taconn.MTLSConfig`), optional `callTimeout`; `mongodb` required |
 | `ta/`, `ta-pb/` | **deleted** (old client and old stubs; two stub copies would panic at start) |
 
@@ -58,24 +56,14 @@ Error answers carry a short cause (`trust anchor error`, `trust anchor not conne
 problem, `duplicate gpsi`, or `<ueId> already exists`), never internal error text. Logs name the
 route and the owner, never the SUPI.
 
-## Moving old subscribers (once)
+## New subscribers get a home DID
 
-Subscribers created before the TA exist only in MongoDB. The core cannot use them (UDR and PCF read
-the TA only), and the UI no longer shows them. Copy them once:
-
-```
-cd free5gc/webconsole && go run . -c config/webuicfg.yaml --migrate-mongo-to-ta --dry-run   # report only
-cd free5gc/webconsole && go run . -c config/webuicfg.yaml --migrate-mongo-to-ta             # copy
-```
-
-- A subscriber that is in the TA already is skipped (the TA is the newer copy).
-- All PLMN rows of one subscriber are copied together, with its tenant and GPSI.
-- Each copied row gets a marker in MongoDB (`webconsole.taMigration`). A later run skips every row of a
-  marked subscriber, so a subscriber deleted in the TA after the migration does not come back.
-- MongoDB rows are not changed or deleted (backup).
-- PCF's per-session charging copies (with `ratingGroup`) are not copied: only provisioned charging data
-  belongs to the subscriber (found in the lab, LOG.md 2026-12-10).
-- Each copy is a permanent TA write (an owner and its records): run `--dry-run` first.
+`webui_service/trust_anchor.go` builds `provision.HomeDIDs` from `trustAnchor.didService` and
+`trustAnchor.enrollmentKeyFile` (both required). Each create runs the TA doc's step 2
+(`docs/free5gc-ta-tandem-integration.md` in trust-anchor): new home DID at the DID service →
+`add_owner` as that DID with the core enrollment key → remove the key → data → phonebook entry
+`{ownerId, homeDid}`. Delete: data (empty values) → delete the home DID → phonebook. The old one-off
+MongoDB migration (`--migrate-mongo-to-ta`) was removed (decisions D41).
 
 ## Start-up
 

@@ -63,6 +63,10 @@ type StartNFsConfig struct {
 var NfCtx context.Context
 var NfCancel context.CancelFunc
 
+// taAddr is the TA these NF configs name. test.sh is not maintained against the trust
+// anchor (docs/ta-integration/decisions.md D41): without keys the NFs cannot connect.
+const taAddr = "127.0.0.1:9446"
+
 func CreateNFs(cfg StartNFsConfig) []app.NFstruct {
 	var nfs []app.NFstruct
 
@@ -758,7 +762,7 @@ func udrConfig() error {
 			},
 			DbConnectorType: udr_factory.DbTypeTrustAnchor,
 			TrustAnchor: &udr_factory.TrustAnchorConfig{
-				Addr: TaAddr,
+				Addr: taAddr,
 				// Off: the tests delete and re-create the same SUPI as a new TA owner.
 				PhonebookCacheTTL: -1,
 			},
@@ -828,7 +832,7 @@ func pcfConfig() error {
 			},
 			Locality: "area1",
 			TrustAnchor: &pcf_factory.TrustAnchorConfig{
-				Addr: TaAddr,
+				Addr: taAddr,
 				// Off: the tests delete and re-create the same SUPI as a new TA owner.
 				PhonebookCacheTTL: -1,
 			},

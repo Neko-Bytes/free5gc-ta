@@ -502,3 +502,25 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
 - Checks: tasdk, UDR, PCF, webconsole: gofmt, `go vet ./...`, `go test -race ./...` ok; golangci-lint 0 on
   the rule's packages. `test/`: `go vet` ok. Not run: the NFs against the operator lab (needs 9.4 for
   subscribers); `docker/config/` still has the old legacy settings (9.7).
+
+## 2026-12-20 — Phase 9.3-9.5: home DIDs (`didservice`, `provision.HomeDIDs`), webconsole on them
+
+- `tasdk/didservice`: Create, RemoveKey, Delete of the DID service's internal API (`trust-anchor/docs/did-service.md`);
+  timeouts, 64 KiB answer limit, the home DID's ID checked before it goes into a path.
+- `provision`: `Owners{NewOwner, Retire}` replaces `OwnerAdder`. `HomeDIDs` follows the TA doc's step 2 and the TA
+  team's `deploy/tandem-lab-operator/e2e.sh`: create → `add_owner` as the home DID with the core enrollment key
+  (retried 15 s) → remove the enrollment key; on a later failure the home DID is deleted again. Delete: data → retire
+  (delete the home DID) → phonebook. The phonebook entry carries `homeDid`. `tastore.Delete` writes an empty value (D42).
+- Webconsole: `trustAnchor.didService` and `enrollmentKeyFile` required; `provision.New(HomeDIDs, ...)`. Removed:
+  `--migrate-mongo-to-ta` (`ta_migrate.go`, `mongo_legacy.go`, flags, `RunMigration`). `test/`: TA seeding removed
+  (`trustanchor.go`, `trustanchor_test.go`; `test.sh` is not maintained, D41).
+- Run against the operator lab (scratch program, `provision` as the webconsole uses it, as `#webconsole`): create
+  `imsi-001011797795474` → owner 3, home DID `...:ue:ba8f...`, 16 ms; `#udr` read the amData through the admin link;
+  2 s later the enrollment key as the home DID was refused (TA: "certificate key is not an authentication key");
+  delete → DID service "deleted", TA refresh "gone", phonebook not found, stored value `""`. Right after the key
+  removal (ms) the TA still accepted the enrollment key: its documented ~1 s (TA doc "Timing").
+  An earlier run (owner 2, `...:ue:65a2...`) used a wrong key name in the scratch program; it was deleted the same way.
+- Checks: tasdk, webconsole: gofmt, `go vet ./...`, `go test -race ./...` ok; golangci-lint 0 (tasdk all,
+  webconsole WebUI/factory/webui_service). `test/`: vet ok, compiles (`go test -exec /bin/true`).
+  Pre-commit hook: `test/` is compiled, not run (its TestMain starts the core).
+- Not run: UDR, PCF and webconsole binaries against the operator lab; `docker/config/` still legacy (9.7).

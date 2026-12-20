@@ -1,5 +1,9 @@
 # Container lab: the core, the TA, a gNB and a UE in Docker
 
+> **2026-12-20: out of date.** This page describes the lab against the old `config/TA` TA (legacy
+> listener). The NFs now need the TA's operator lab and mTLS (decisions D41); the page is rewritten in
+> PLAN.md phase 9.7. Until then use [howto.md](howto.md) for the operator lab.
+
 PLAN.md phase 8, decisions D29. Status: **built and run end to end on 2026-12-10** (LOG.md): a UE registers,
 gets two PDU sessions and pings through the UPF, with UDR, PCF and the webui on the TA.
 
@@ -59,8 +63,6 @@ docker compose logs free5gc-udr | grep -E 'version|tasdk'   # expect our commit,
 and yarn caches keep it fast). The start banner shows `tasdk-lab` and the commit given in `UDR_COMMIT` /
 `PCF_COMMIT` / `WEBUI_COMMIT`. PCF reads flow rules, QoS flows and charging data from the TA
 ([pcf.md](pcf.md)); CHF stays the upstream image (it reads only PCF's per-session rows in MongoDB).
-Subscribers that exist only in an old MongoDB volume: copy them once with the webui binary's
-`--migrate-mongo-to-ta` ([webconsole.md](webconsole.md)).
 
 Stop: `docker compose down` in `free5gc/docker` (MongoDB volume kept; add `-v` to drop it). The TA runs in
 its own project: `cd ~/dfki/trust-anchor && docker compose stop`. Never `down -v` there: that deletes the
@@ -87,17 +89,6 @@ Checks that prove the TA path (done 2026-12-10):
   rows for it (`policyData.ues.chargingData` with `ratingGroup`): their quota and method come from the TA.
 - After DELETE in the webui and 30 s (phonebook cache, D24), a new registration is rejected: UDR answers
   404 to the authentication-subscription query.
-
-## Migration test (old MongoDB subscribers)
-
-Old subscribers in the lab's MongoDB (for example restored from an upstream free5gc-compose run with
-`mongodump`/`mongorestore`, collections `subscriptionData.*` and `policyData.*` only) are copied once:
-```
-docker compose run --rm --no-deps free5gc-webui ./webui -c ./config/webuicfg.yaml --migrate-mongo-to-ta --dry-run
-docker compose run --rm --no-deps free5gc-webui ./webui -c ./config/webuicfg.yaml --migrate-mongo-to-ta
-```
-The log line `[TA migration] ... rows copied: N, in the TA already: N, ...` is the report. A SUPI that is in
-the TA already is skipped: rename it in MongoDB first if you want to test a copy.
 
 ## Known limits
 

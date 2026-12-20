@@ -24,8 +24,9 @@ const (
 	plmn      = "20893"
 )
 
-// testTA is a fake TA: a MemBackend that also creates owners, records the order of
-// writes, and can refuse the first writes to a new owner (the admin link is not ready).
+// testTA is a fake TA: a MemBackend that also creates owners with home DIDs (Owners),
+// records the order of writes and retired home DIDs, and can refuse the first writes to
+// a new owner (the admin link is not ready).
 type testTA struct {
 	*tastore.MemBackend
 	mu         sync.Mutex
@@ -40,15 +41,24 @@ func newTestTA() *testTA {
 	return &testTA{MemBackend: tastore.NewMemBackend(), nextOwner: 10, denied: map[uint64]int{}}
 }
 
-func (t *testTA) AddOwner(context.Context) (uint64, error) {
+func (t *testTA) NewOwner(context.Context) (uint64, string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.addErr != nil {
-		return 0, t.addErr
+		return 0, "", t.addErr
 	}
 	t.nextOwner++
-	return t.nextOwner, nil
+	return t.nextOwner, homeDIDOf(t.nextOwner), nil
 }
+
+func (t *testTA) Retire(_ context.Context, homeDID string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.writeOrder = append(t.writeOrder, "retire "+homeDID)
+	return nil
+}
+
+func homeDIDOf(owner uint64) string { return fmt.Sprintf("did:web:test:ue:%032x", owner) }
 
 func (t *testTA) Write(ctx context.Context, l taconn.Location, value []byte) error {
 	t.mu.Lock()
@@ -248,6 +258,9 @@ func TestDeleteClearsDataThenPhonebook(t *testing.T) {
 	if _, err := store.Put(ctx, policy, "amPolicy", []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
+	if got, _ := p.Lookup(ctx, supi); got.homeDID != homeDIDOf(s.Owner) {
+		t.Fatalf("phonebook home DID = %q, want %q", got.homeDID, homeDIDOf(s.Owner))
+	}
 	before := len(ta.order())
 
 	existed, err := p.Delete(ctx, supi)
@@ -258,8 +271,15 @@ func TestDeleteClearsDataThenPhonebook(t *testing.T) {
 	if last := order[len(order)-1]; last != "1/0x10/ue-map/"+supi {
 		t.Fatalf("last write = %s, want the phonebook entry (all writes: %v)", last, order)
 	}
-	if len(order) != 6 { // auth, amData, 2 slices, amPolicy, phonebook
-		t.Errorf("delete wrote %d tombstones, want 6: %v", len(order), order)
+	if got, want := order[len(order)-2], "retire "+homeDIDOf(s.Owner); got != want {
+		t.Errorf("before the phonebook: %s, want %s (the home DID is deleted after the data)", got, want)
+	}
+	if len(order) != 7 { // auth, amData, 2 slices, amPolicy, retire, phonebook
+		t.Errorf("delete made %d steps, want 7: %v", len(order), order)
+	}
+	// D42: a delete writes an empty value, as the TA documents it.
+	if raw, err := ta.Read(ctx, taconn.Location{Owner: s.Owner, Category: policy.Category, Key: policy.Name}); err != nil || len(raw) != 0 {
+		t.Errorf("stored value after delete = %q, %v; want empty", raw, err)
 	}
 	if _, err := p.Lookup(ctx, supi); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Lookup after Delete error = %v, want ErrNotFound", err)

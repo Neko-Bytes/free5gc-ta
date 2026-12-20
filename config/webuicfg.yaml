@@ -11,6 +11,8 @@ configuration:
     keyFile: ../trust-anchor/deploy/tandem-lab-operator/generated/keys/webconsole.pem # this NF's key (#webconsole in the core's DID), from the lab's setup.sh
     did: did:web:dids.core.tandem.lab # the core's DID (TA admin-did)
     taDid: did:key:z6MkuwcowS6Ca6vNYS8Ytr7txbjM7n4UJk18zhni7JbyeedZ # docker compose logs trust-anchor | grep 'TA DID'
+    didService: http://127.0.0.1:8082 # the DID service's internal API (lab started with DID_SERVICE_PORT=8082)
+    enrollmentKeyFile: ../trust-anchor/deploy/tandem-lab-operator/generated/keys/core-enrollment.pem # one add_owner per new subscriber
   nrfUri: http://127.0.0.10:8000 # a valid URI of NRF
   webServer:
     scheme: http

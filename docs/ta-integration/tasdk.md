@@ -108,15 +108,21 @@ Read the packages from the bottom up, in this order.
 ## provision — add, replace, delete whole subscribers
 
 - **Job:** everything the webconsole does with subscribers. It is the only code that creates owners.
+- **Owners** (`homedid.go`): `Owners{NewOwner, Retire}`. The real one, `HomeDIDs`, follows the TA doc
+  (`trust-anchor/docs/free5gc-ta-tandem-integration.md`, step 2): `didservice.Create` → `add_owner` as the
+  home DID with the core enrollment key (own short connection, retried up to 15 s like the TA's
+  `e2e.sh`) → `RemoveKey(core-enrollment)`. On a failure after the create it deletes the home DID
+  again. `Retire` deletes the home DID (an unknown one is not an error, so a delete can be retried).
 - **Main parts:**
   - `Create(supi, Data)`: fails with `ErrExists` if the SUPI is in the phonebook.
   - `Put(supi, Data)`: replaces the named records and item sets; creates the subscriber if missing.
-  - `Delete(supi)`: clears categories 3 and 4 of the owner, then removes the phonebook entry.
+  - `Delete(supi)`: clears categories 3 and 4 of the owner (empty values, D42), retires the home DID,
+    then removes the phonebook entry.
   - `Lookup`, `List`, and on a `Subscriber`: `Get(coll, params)`, `Items(coll, params)`.
   - `Data` = `Records` (one value each) + `Sets` (all items of a list, e.g. all slices).
 - **Important rules:**
-  - Order: Create = owner → data → phonebook **last**. Delete = data → phonebook **last**.
-  - All input is checked **before** `AddOwner` (an owner can never be deleted again), the SUPI too
+  - Order: Create = owner (home DID) → data → phonebook **last**. Delete = data → home DID → phonebook **last**.
+  - All input is checked **before** a new owner (an owner can never be deleted again), the SUPI too
     (not empty, no surrounding spaces, at most 256 bytes).
   - `Create`, `Put` and `Delete` of the same SUPI take turns (`internal/keylock`). Without that, two
     creates at the same time each added an owner, and the loser's owner kept the keys for ever.
@@ -128,12 +134,24 @@ Read the packages from the bottom up, in this order.
   - `Patch(supi, Data, merge)`: merges each record into the stored one with the caller's merge function
     (the webconsole passes RFC 7396 `jsonpatch.MergePatch`), under the same per-SUPI lock as `Put`.
     tasdk itself has no JSON-patch dependency.
-  - After `AddOwner`, writes refused with `ErrDenied` are retried up to 5 s (admin link not ready).
+  - After a new owner, writes refused with `ErrDenied` are retried up to 5 s (admin link not ready).
   - `Put` with an `ItemSet` deletes the other items of that list (a removed slice disappears).
     Records that `Put` does not name stay (e.g. what the UDR wrote at runtime).
   - Only subscriber data: core data (shared data, application data) is refused.
-- **Tests:** `provision_test.go` (write order, duplicate, admin-link wait, bad data, item replace,
+- **Tests:** `homedid_test.go` (call order against a fake DID service, retry, clean-up),
+  `provision_test.go` (write order, duplicate, admin-link wait, bad data, item replace,
   delete order, 20 parallel creates/puts of one SUPI add one owner, invalid SUPI, no SUPI in errors).
+
+## didservice — the TA's DID service
+
+- **Job:** the three calls of the DID service's internal API the core needs
+  (`trust-anchor/docs/did-service.md`): `Create` (POST `/internal/ue`), `RemoveKey` (POST
+  `/internal/ue/{id}/keys`), `Delete` (DELETE `/internal/ue/{id}`).
+- **Important rules:** plain HTTP, no authentication (the internal network protects it); every call has a
+  timeout (default 5 s) and reads at most 64 KiB; the home DID's ID must be 32 lowercase hex characters
+  before it goes into a path. Errors: `ErrNotFound` (404), `ErrRefused` (400), `ErrUnavailable` (no
+  answer, 5xx), `ErrBadAnswer`.
+- **Tests:** `didservice_test.go` (`httptest` server with the documented answers).
 
 ## policydata — PCF's lists in MongoDB shape
 

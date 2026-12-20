@@ -41,7 +41,7 @@ func InsertWebAuthSubscriptionToMongoDB(ueId string, authSubs models.Authenticat
 	filter := bson.M{"ueId": ueId}
 	webAuthSubs := webui.WebAuthenticationSubscription{
 		AuthenticationManagementField: "8000",
-		AuthenticationMethod: models.AuthMethod__5_G_AKA,
+		AuthenticationMethod:          models.AuthMethod__5_G_AKA,
 		PermanentKey: &webui.PermanentKey{
 			PermanentKeyValue: authSubs.EncPermanentKey,
 		},
@@ -464,12 +464,10 @@ func DelQosFlowFromMongoDB(ueId string, servingPlmnId string) error {
 	return nil
 }
 
-// InsertUeToMongoDB seeds the UE in the trust anchor, where UDR and PCF read it
-// (decisions D36, D37). The MongoDB copy below is read by no NF any more; it stays so
-// that the upstream tests that check it (registration_test.go, ngsetup_test.go:
-// GetXFromMongoDB) pass unchanged. The name stays as upstream has it.
+// InsertUeToMongoDB writes the UE into MongoDB, as upstream. No NF reads it any more: UDR
+// and PCF read the trust anchor only, and these tests no longer seed it (test.sh is not
+// maintained against the TA, docs/ta-integration/decisions.md D41).
 func InsertUeToMongoDB(t *testing.T, ue *RanUeContext, servingPlmnId string) {
-	InsertUeToTA(t, ue, servingPlmnId)
 	InsertAuthSubscriptionToMongoDB(ue.Supi, ue.AuthenticationSubs)
 	InsertWebAuthSubscriptionToMongoDB(ue.Supi, ue.AuthenticationSubs)
 	getData := GetAuthSubscriptionFromMongoDB(ue.Supi)
@@ -524,9 +522,8 @@ func InsertUeToMongoDB(t *testing.T, ue *RanUeContext, servingPlmnId string) {
 	}
 }
 
-// DelUeFromMongoDB deletes the UE from the trust anchor and from MongoDB.
+// DelUeFromMongoDB deletes the UE from MongoDB.
 func DelUeFromMongoDB(t *testing.T, ue *RanUeContext, servingPlmnId string) {
-	DelUeFromTA(t, ue)
 	err := DelAuthSubscriptionToMongoDB(ue.Supi)
 	assert.Nil(t, err)
 	err = DelAccessAndMobilitySubscriptionDataFromMongoDB(ue.Supi, servingPlmnId)
