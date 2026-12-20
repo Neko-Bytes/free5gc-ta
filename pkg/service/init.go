@@ -196,10 +196,15 @@ func (a *PcfApp) Start() {
 // start (decisions D36).
 func (a *PcfApp) connectTrustAnchor() bool {
 	tc := a.cfg.Configuration.TrustAnchor // not nil: checked by Configuration.validate
-	logger.InitLog.Infof("[tasdk] connecting to trust anchor at %s", tc.Addr)
-	err := tadata.Connect(a.ctx, tadata.Config{
+	auth, err := tc.Auth()
+	if err != nil {
+		logger.InitLog.Errorf("[tasdk] PCF does not start: %v", err)
+		return false
+	}
+	logger.InitLog.Infof("[tasdk] connecting to trust anchor at %s as %s", tc.Addr, tc.DID)
+	err = tadata.Connect(a.ctx, tadata.Config{
 		Addr:              tc.Addr,
-		OwnerID:           tc.OwnerID,
+		Auth:              auth,
 		CallTimeout:       tc.CallTimeout,
 		PhonebookCacheTTL: tc.PhonebookCacheTTL,
 	}, func(attempt int, err error) {

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
 	"github.com/asaskevich/govalidator"
 	"github.com/google/uuid"
 
@@ -89,11 +90,10 @@ type Configuration struct {
 
 // TrustAnchorConfig is the connection to the trust anchor (same fields as UDR's).
 type TrustAnchorConfig struct {
-	// Addr is the TA's gRPC address, e.g. "127.0.0.1:9000" or "trust-anchor:9000".
+	// Addr is the TA's mTLS listener, e.g. "127.0.0.1:9446" or "trust-anchor:9443".
 	Addr string `yaml:"addr"`
-	// OwnerID is the owner PCF acts as on the TA's legacy listener (TA config
-	// admin-owner-id). 0 means 1.
-	OwnerID uint64 `yaml:"ownerId,omitempty"`
+	// keyFile, did, taDid: PCF's key and the core's DID (TA doc "The core's DID").
+	taconn.MTLSConfig `yaml:",inline"`
 	// CallTimeout limits each TA call, e.g. "2s". 0 means the tasdk default.
 	CallTimeout time.Duration `yaml:"callTimeout,omitempty"`
 	// PhonebookCacheTTL: how long a SUPI -> owner mapping is cached, e.g. "30s".
@@ -109,6 +109,9 @@ func (t *TrustAnchorConfig) validate() error {
 	if t == nil || t.Addr == "" {
 		return fmt.Errorf("trustAnchor.addr is required: PCF reads flow rules, QoS flows and " +
 			"charging data from the trust anchor (docs/ta-integration/pcf.md)")
+	}
+	if _, err := t.Auth(); err != nil {
+		return fmt.Errorf("trustAnchor: %w", err)
 	}
 	if t.CallTimeout < 0 {
 		return fmt.Errorf("trustAnchor.callTimeout must not be negative")

@@ -27,7 +27,7 @@ var ErrNotConnected = errors.New("tadata: trust anchor not connected")
 // Config is the TA connection (factory.TrustAnchorConfig).
 type Config struct {
 	Addr              string
-	OwnerID           uint64 // 0 means 1
+	Auth              taconn.Auth // the core's identity at the TA (taconn.MTLSAuth)
 	CallTimeout       time.Duration
 	PhonebookCacheTTL time.Duration
 }
@@ -42,13 +42,9 @@ var current atomic.Pointer[state]
 // Connect connects to the TA and keeps retrying until it works, ctx ends, or the TA
 // refuses PCF's identity (taconn.DialWithRetry).
 func Connect(ctx context.Context, cfg Config, onRetry func(attempt int, err error)) error {
-	owner := cfg.OwnerID
-	if owner == 0 {
-		owner = 1
-	}
 	conn, err := taconn.DialWithRetry(ctx, taconn.Config{
 		Addr:        cfg.Addr,
-		Auth:        taconn.LegacyAuth{OwnerID: owner},
+		Auth:        cfg.Auth,
 		CallTimeout: cfg.CallTimeout,
 	}, 2*time.Second, onRetry)
 	if err != nil {
