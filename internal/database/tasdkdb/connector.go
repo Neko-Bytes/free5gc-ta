@@ -54,7 +54,7 @@ var (
 // Config is what Connect needs. pkg/service fills it from udrcfg.yaml.
 type Config struct {
 	Addr              string
-	OwnerID           uint64        // legacy listener owner; 0 means 1
+	Auth              taconn.Auth   // the core's identity at the TA (taconn.MTLSAuth)
 	CallTimeout       time.Duration // 0 = tasdk default
 	PhonebookCacheTTL time.Duration // 0 = tasdk default, < 0 = no cache
 	RetryInterval     time.Duration // 0 = 2s
@@ -82,17 +82,13 @@ func New() *Connector { return &Connector{} }
 
 // Connect dials the TA (retrying until ctx ends) and makes the Connector usable.
 func (c *Connector) Connect(ctx context.Context, cfg Config, onRetry func(attempt int, err error)) error {
-	owner := cfg.OwnerID
-	if owner == 0 {
-		owner = 1
-	}
 	interval := cfg.RetryInterval
 	if interval == 0 {
 		interval = 2 * time.Second
 	}
 	conn, err := taconn.DialWithRetry(ctx, taconn.Config{
 		Addr:        cfg.Addr,
-		Auth:        taconn.LegacyAuth{OwnerID: owner},
+		Auth:        cfg.Auth,
 		CallTimeout: cfg.CallTimeout,
 	}, interval, onRetry)
 	if err != nil {

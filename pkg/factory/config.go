@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
 	"github.com/asaskevich/govalidator"
 	"github.com/google/uuid"
 
@@ -91,13 +92,12 @@ func (c *Configuration) UsesTrustAnchor() bool {
 }
 
 type TrustAnchorConfig struct {
-	// Addr is the TA's gRPC address, e.g. "127.0.0.1:9000" or "trust-anchor:9000".
+	// Addr is the TA's mTLS listener, e.g. "127.0.0.1:9446" or "trust-anchor:9443".
 	Addr string `yaml:"addr"`
+	// keyFile, did, taDid: UDR's key and the core's DID (TA doc "The core's DID").
+	taconn.MTLSConfig `yaml:",inline"`
 	// The fields below are optional.
 
-	// OwnerID is the owner UDR acts as on the TA's legacy listener (TA config admin-owner-id).
-	// 0 means 1.
-	OwnerID uint64 `yaml:"ownerId,omitempty"`
 	// CallTimeout limits each TA call, e.g. "2s". 0 means the tasdk default.
 	CallTimeout time.Duration `yaml:"callTimeout,omitempty"`
 	// PhonebookCacheTTL: how long a ueId -> owner mapping is cached, e.g. "30s".
@@ -143,6 +143,9 @@ func (c *Configuration) validate() (bool, error) {
 	// No default address: in a container "localhost" would be the UDR itself.
 	if c.TrustAnchor == nil || c.TrustAnchor.Addr == "" {
 		return false, fmt.Errorf("dbConnectorType %s needs configuration.trustAnchor.addr", c.DbConnectorType)
+	}
+	if _, err := c.TrustAnchor.Auth(); err != nil {
+		return false, fmt.Errorf("configuration.trustAnchor: %w", err)
 	}
 	if c.TrustAnchor.CallTimeout < 0 {
 		return false, fmt.Errorf("configuration.trustAnchor.callTimeout must not be negative")
