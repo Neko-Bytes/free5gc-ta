@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
 	"github.com/asaskevich/govalidator"
 	"github.com/google/uuid"
 
@@ -52,8 +53,8 @@ type Info struct {
 type Configuration struct {
 	NfInstanceId  string             `yaml:"nfInstanceId,omitempty" valid:"optional,uuidv4"`
 	WebServer     *WebServer         `yaml:"webServer,omitempty" valid:"optional"`
-	Mongodb       *Mongodb           `yaml:"mongodb" valid:"required"` // logins, tenants, dual write
-	TrustAnchor   *TrustAnchorConfig `yaml:"trustAnchor,omitempty" valid:"optional"`
+	Mongodb       *Mongodb           `yaml:"mongodb" valid:"required"`     // logins, tenants, dual write
+	TrustAnchor   *TrustAnchorConfig `yaml:"trustAnchor" valid:"optional"` // required: checked in validate
 	NrfUri        string             `yaml:"nrfUri" valid:"required"`
 	BillingServer *BillingServer     `yaml:"billingServer,omitempty" valid:"required"`
 }
@@ -61,10 +62,10 @@ type Configuration struct {
 // TrustAnchorConfig: where the trust anchor (TA) is and how to talk to it.
 // See free5gc/docs/ta-integration/howto.md.
 type TrustAnchorConfig struct {
-	// Addr of the TA's legacy (plaintext) listener. Default 127.0.0.1:9000.
+	// Addr is the TA's mTLS listener, e.g. "127.0.0.1:9446" or "trust-anchor:9443".
 	Addr string `yaml:"addr" valid:"optional"`
-	// OwnerID the webconsole acts as (the TA's admin-owner-id). Default 1.
-	OwnerID uint64 `yaml:"ownerId" valid:"optional"`
+	// keyFile, did, taDid: the webconsole's key and the core's DID (TA doc "The core's DID").
+	taconn.MTLSConfig `yaml:",inline" valid:"optional"`
 	// CallTimeout limits each TA call, e.g. "2s". Default 2s.
 	CallTimeout time.Duration `yaml:"callTimeout" valid:"optional"`
 }
@@ -73,11 +74,17 @@ func (c *Configuration) validate() (bool, error) {
 	if c.NfInstanceId == "" {
 		c.NfInstanceId = uuid.New().String()
 	}
-	if c.TrustAnchor != nil && c.TrustAnchor.CallTimeout < 0 {
+	if c.TrustAnchor == nil || c.TrustAnchor.Addr == "" {
+		return false, fmt.Errorf("trustAnchor.addr is required: subscribers live in the trust anchor only")
+	}
+	if _, err := c.TrustAnchor.Auth(); err != nil {
+		return false, fmt.Errorf("trustAnchor: %w", err)
+	}
+	if c.TrustAnchor.CallTimeout < 0 {
 		return false, fmt.Errorf("trustAnchor.callTimeout must not be negative")
 	}
 	// YAML "2" is 2ns, not 2s: a smaller positive value is a number written without a unit.
-	if c.TrustAnchor != nil && c.TrustAnchor.CallTimeout > 0 && c.TrustAnchor.CallTimeout < time.Millisecond {
+	if c.TrustAnchor.CallTimeout > 0 && c.TrustAnchor.CallTimeout < time.Millisecond {
 		return false, fmt.Errorf("trustAnchor.callTimeout is %v: write it with a unit, e.g. \"2s\"",
 			c.TrustAnchor.CallTimeout)
 	}

@@ -17,9 +17,7 @@ import (
 )
 
 const (
-	defaultTaAddr    = "127.0.0.1:9000"
-	defaultTaOwnerID = 1
-	taRetryInterval  = 2 * time.Second
+	taRetryInterval = 2 * time.Second
 	// migrationConnectTimeout bounds how long the migration waits for the TA.
 	migrationConnectTimeout = time.Minute
 )
@@ -27,19 +25,24 @@ const (
 // startTrustAnchor connects to the TA in the background. Until it is connected, the
 // UI still works with MongoDB, and subscriber changes answer 503.
 func (a *WebuiApp) startTrustAnchor() {
-	cfg := taConfig()
+	cfg, err := taConfig()
+	if err != nil {
+		logger.InitLog.Errorf("[TA] no trust anchor connection: %v. Subscriber changes answer 503.", err)
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.taCancel = cancel
 	a.taDone = make(chan struct{})
 
 	go func() {
 		defer close(a.taDone)
-		logger.InitLog.Infof("[TA] connecting to trust anchor at %s", cfg.Addr)
-		conn, err := taconn.DialWithRetry(ctx, cfg, taRetryInterval, func(attempt int, err error) {
+		logger.InitLog.Infof("[TA] connecting to trust anchor at %s as %s",
+			cfg.Addr, factory.WebuiConfig.Configuration.TrustAnchor.DID)
+		conn, dialErr := taconn.DialWithRetry(ctx, cfg, taRetryInterval, func(attempt int, err error) {
 			logger.InitLog.Warnf("[TA] trust anchor not reachable yet (attempt %d): %v", attempt, err)
 		})
-		if err != nil {
-			logger.InitLog.Errorf("[TA] no trust anchor connection: %v. Subscriber changes answer 503.", err)
+		if dialErr != nil {
+			logger.InitLog.Errorf("[TA] no trust anchor connection: %v. Subscriber changes answer 503.", dialErr)
 			return
 		}
 		store := tastore.New(conn)
@@ -50,19 +53,15 @@ func (a *WebuiApp) startTrustAnchor() {
 	}()
 }
 
-// taConfig is the TA connection from webuicfg.yaml, with defaults.
-func taConfig() taconn.Config {
-	cfg := taconn.Config{Addr: defaultTaAddr, Auth: taconn.LegacyAuth{OwnerID: defaultTaOwnerID}}
-	if ta := factory.WebuiConfig.Configuration.TrustAnchor; ta != nil {
-		if ta.Addr != "" {
-			cfg.Addr = ta.Addr
-		}
-		if ta.OwnerID != 0 {
-			cfg.Auth = taconn.LegacyAuth{OwnerID: ta.OwnerID}
-		}
-		cfg.CallTimeout = ta.CallTimeout
+// taConfig is the TA connection from webuicfg.yaml (trustAnchor is required, see
+// factory Configuration.validate).
+func taConfig() (taconn.Config, error) {
+	ta := factory.WebuiConfig.Configuration.TrustAnchor
+	auth, err := ta.Auth()
+	if err != nil {
+		return taconn.Config{}, fmt.Errorf("trust anchor identity: %w", err)
 	}
-	return cfg
+	return taconn.Config{Addr: ta.Addr, Auth: auth, CallTimeout: ta.CallTimeout}, nil
 }
 
 // RunMigration copies the MongoDB-only subscribers into the TA once, then returns
@@ -72,7 +71,10 @@ func RunMigration(dryRun bool) error {
 	if err := mongoapi.SetMongoDB(mongodb.Name, mongodb.Url); err != nil {
 		return fmt.Errorf("mongodb: %w", err)
 	}
-	cfg := taConfig()
+	cfg, err := taConfig()
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), migrationConnectTimeout)
 	defer cancel()
 	logger.InitLog.Infof("[TA migration] connecting to trust anchor at %s", cfg.Addr)
