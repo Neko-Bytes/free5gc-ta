@@ -2,7 +2,7 @@
 //
 // It does three things and nothing else:
 //
-//  1. Connect and identify the caller (Auth: LegacyAuth today, mTLS later).
+//  1. Connect and identify the caller (Auth: LegacyAuth or MTLSAuth).
 //  2. Give every call a deadline (Config.CallTimeout), so a slow TA cannot block a
 //     Nudr request forever.
 //  3. Turn gRPC status codes into a few error kinds (ErrUnavailable, ErrDenied, ...)

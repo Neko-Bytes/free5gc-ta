@@ -17,8 +17,13 @@ Read the packages from the bottom up, in this order.
 - **Main parts:**
   - `Config{Addr, Auth, CallTimeout}`, `Dial` (one attempt), `DialWithRetry` (keeps trying).
   - `Conn.Read`, `Write`, `ListCategory`, `AddOwner`, `OwnerID`, `TaID`, `Close`.
-  - `Auth`: how the caller proves who it is. Today `LegacyAuth{OwnerID: 1}`: sends the owner ID
-    as `id-bin` metadata to the TA's plaintext listener. Later: an mTLS variant (phase 9).
+  - `Auth`: how the caller proves who it is.
+    - `LegacyAuth{OwnerID: 1}`: sends the owner ID as `id-bin` metadata to the TA's plaintext listener.
+    - `MTLSAuth{Key, DID, TADID}` (phase 9): TLS 1.3 to the TA's mTLS listener with a self-signed
+      certificate for `DID` (default: the `did:key` of `Key`). `establish` calls `add_owner`, which
+      returns the owner bound to that DID. Contract: `trust-anchor/docs/mtls-clients.md`.
+    - `LoadKeyFile` reads a PKCS#8 PEM Ed25519 key (`openssl genpkey -algorithm ed25519`).
+      `DIDKey` gives a public key's `did:key` (for the TA's `admin-did`).
   - Error kinds: `ErrUnavailable`, `ErrDenied`, `ErrUnauthenticated`, `ErrInvalidArgument`,
     `ErrNotFound`, `ErrInternal`, `ErrInvalidConfig`.
 - **Important rules:**
@@ -29,8 +34,18 @@ Read the packages from the bottom up, in this order.
     means the TA refused the owner and becomes `ErrUnauthenticated`. Why: the real TA answers an
     unknown caller with INTERNAL (`trust-anchor/src/api/rpc.rs`, `get_map`), and a wrong
     admin-owner-id must stop the start, not retry for ever. The fake TA in `conn_test.go` answers the same way.
+  - `MTLSAuth` accepts the TA only if its certificate's single `did:` SAN URI is `TADID` and its key
+    is the key in that DID. `TADID` comes from config, never from `get_ta_id` (the answer would come
+    over the connection it has to vouch for). No CA and no host name check: the TA's certificate is
+    self-signed. A wrong `TADID` fails the handshake: that is `ErrUnavailable`, so `DialWithRetry`
+    keeps trying and logs the "expected <DID>" error at each attempt.
+  - Over mTLS `add_owner` cannot create subscriber owners: it always returns the caller's own owner
+    (`trust-anchor/src/api/rpc.rs` `add_owner`). `provision.Create` needs home DIDs for that (phase 9b).
   - A `Conn` never changes after `Dial`, so it needs no lock.
-- **Tests:** `conn_test.go` runs a fake TA server in memory (`bufconn`); `errors_test.go`.
+- **Tests:** `conn_test.go` runs a fake TA server in memory (`bufconn`); `errors_test.go`;
+  `mtls_test.go` (real TLS 1.3 over `bufconn`, a fake mTLS TA that binds DIDs to owners);
+  `didkey_test.go` (base58 vectors, a did:key vector checked once against the TA's encoder).
+  Real TA: `interop/mtls_test.go` (`TA_DID`, `TA_MTLS_ADDR`).
 
 ## tastore — JSON records on top of raw bytes
 

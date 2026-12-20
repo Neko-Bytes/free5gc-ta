@@ -219,7 +219,9 @@ Still open:
 Against the TA's client contract (`trust-anchor/docs/mtls-clients.md`) and TA profile `config/TANDEM-core`.
 TANDEM's `taclient` (`dfki/free5gc-ta/taclient/`) is a working reference for the same contract; read it, do
 not import it (`notes/tandem.md`).
-- [ ] `taconn.MTLSAuth` (Ed25519 key, DID in certificate, owner from `add_owner`)
+- [x] 9a. `taconn.MTLSAuth` (Ed25519 key, DID in certificate, owner from `add_owner`): code, in-memory
+      tests, interop against the lab TA's mTLS listener 2/2 (LOG.md 2026-12-20)
+- [ ] 9a+. NF config wiring (UDR, PCF): key file, presented DID, TA DID; the TA's `admin-did` (decision first)
 - [ ] Home DIDs in `provision`; cache invalidation via `subscribe_value_updates`; UE takeover test
 - [ ] Measure the per-write permission check of cross-owner writes (UDR → subscriber owner); then decide
       whether context data gets its own category (decisions D39)

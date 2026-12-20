@@ -16,8 +16,8 @@ import (
 // Auth decides how the client proves to the TA who it is.
 //
 // The methods are unexported (lower-case), so only this package can implement Auth.
-// That keeps every way of authenticating in one place: today LegacyAuth, later an
-// mTLS variant (plan phase 8). Code outside the package only picks one, for example
+// That keeps every way of authenticating in one place: LegacyAuth (plaintext listener)
+// and MTLSAuth (mtls.go). Code outside the package only picks one, for example
 // taconn.LegacyAuth{OwnerID: 1}.
 type Auth interface {
 	// validate checks the settings before anything is dialled.

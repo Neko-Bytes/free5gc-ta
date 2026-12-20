@@ -460,3 +460,27 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
   `[MONGO REMOVED]` comments in import blocks, 1 whitespace in an untouched file.
 - Lab with the new UDR (SUPI ...1803): registration, sessions, ping ok; delete → re-registration rejected
   (UDR 404). The deregistration PATCH did not recur in this run: that path is covered by unit tests only.
+
+## 2026-12-20 — Phase 9a: `taconn.MTLSAuth` (code and in-memory tests)
+
+- Contract read: `trust-anchor/docs/mtls-clients.md`. TA side checked: `add_owner` over mTLS returns
+  the owner bound to the caller's DID, or binds a new one (`src/api/rpc.rs` `add_owner`); the TA parses
+  the client certificate like `trust-anchor-client/src/identity.rs` `parse_peer_certificate` (exactly one
+  `did:` SAN URI, Ed25519 key). So over mTLS `provision.Create` cannot make subscriber owners: phase 9b.
+- New: `taconn/mtls.go` (`MTLSAuth{Key, DID, TADID}`, `LoadKeyFile`), `taconn/didkey.go` (`DIDKey`,
+  base58btc). No new dependency (standard library only). `TADID` from config, checked in
+  `tls.Config.VerifyConnection` (runs also with `InsecureSkipVerify` and on resumption).
+- `DIDKey` cross-checked once in the scratchpad against an independent encoder: the TA's OpenSSL test
+  certificate gives the DID that the TA's Rust test asserts. The committed test pins the RFC 8032
+  test-1 key instead (no TA content in tasdk).
+- Tests: `mtls_test.go` (real TLS 1.3 over bufconn, fake TA that binds DIDs to owners: same owner per
+  key, configured DID presented, no `id-bin`, wrong TA rejected, add_owner errors and their retry
+  class, validate, `LoadKeyFile`), `didkey_test.go`. Mutation check: with `verifyTACert` returning nil,
+  `TestMTLSRejectsWrongTA` and `TestVerifyTACertNeedsOneDID` fail.
+- Checks: tasdk gofmt, `go vet ./...`, `go test -race ./...` (175 tests) ok; golangci-lint v2.11.4 0
+  (also `interop` with `--build-tags=interop`).
+- Interop against the lab TA (`config/TA`, mTLS on 127.0.0.1:9443, `TA_DID` from `docker logs
+  trust-anchor`): `go test -tags=interop -run MTLS ./interop/` 2/2 pass. A fresh key became owner 10 at TA
+  `TrustAnchor`; a second connection got the same owner and read the value the first one wrote into its
+  category 0x7f; a wrong TA DID failed the handshake with the "expected <DID>" error.
+- No NF uses `MTLSAuth` yet (config wiring is the next step).
