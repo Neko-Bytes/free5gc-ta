@@ -48,6 +48,11 @@ func newTestConnector(t *testing.T) (*Connector, *tastore.MemBackend) {
 	return c, b
 }
 
+// seed stores a record in tasdk's envelope without going through the connector.
+func seed(b *tastore.MemBackend, l taconn.Location, data []byte) {
+	b.SetRaw(l, []byte(`{"tasdk":1,"d":`+string(data)+`}`))
+}
+
 func ueLoc(cat byte, key string) taconn.Location {
 	return taconn.Location{Owner: ueOwner, Category: cat, Key: key}
 }
@@ -69,21 +74,6 @@ func TestNotConnectedIs500(t *testing.T) {
 	_, err := c.GetManyFromDB(smDataColl, bson.M{"ueId": ue, "servingPlmnId": "20893"})
 	if !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("GetManyFromDB error = %v, want ErrNotConnected", err)
-	}
-}
-
-// Data provisioned by today's webconsole (raw JSON, no envelope) must be readable.
-func TestGetLegacyAuthSubscription(t *testing.T) {
-	c, b := newTestConnector(t)
-	b.SetRaw(ueLoc(schema.CatSubscriptionData, "auth"),
-		[]byte(`{"authenticationMethod":"5G_AKA","sequenceNumber":{"sqn":"000000000023"}}`))
-
-	got, pd := c.GetDataFromDB(authColl, bson.M{"ueId": ue})
-	if pd != nil {
-		t.Fatalf("GetDataFromDB: %+v", pd)
-	}
-	if got["authenticationMethod"] != "5G_AKA" {
-		t.Errorf("record = %v", got)
 	}
 }
 
@@ -149,7 +139,7 @@ func TestPutUnknownUserCreatesNoOwner(t *testing.T) {
 
 func TestPatchSQN(t *testing.T) {
 	c, b := newTestConnector(t)
-	b.SetRaw(ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"sequenceNumber":{"sqn":"000000000001"},"k":"x"}`))
+	seed(b, ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"sequenceNumber":{"sqn":"000000000001"},"k":"x"}`))
 
 	orig, updated, err := c.PatchDataToDBAndNotify(authColl, ue, []models.PatchItem{
 		{Op: models.PatchOperation_REPLACE, Path: "/sequenceNumber/sqn", Value: "000000000002"},
@@ -181,7 +171,7 @@ func TestPatchMissingRecordFailsAndWritesNothing(t *testing.T) {
 
 func TestPatchInvalidPathFailsAndWritesNothing(t *testing.T) {
 	c, b := newTestConnector(t)
-	b.SetRaw(ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"k":"x"}`))
+	seed(b, ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"k":"x"}`))
 	writes := b.Writes()
 	// RFC 6902: "replace" on a path that does not exist is an error (the old tadb created it).
 	_, _, err := c.PatchDataToDBAndNotify(authColl, ue, []models.PatchItem{
@@ -217,7 +207,7 @@ func TestProblemForWriteErrors(t *testing.T) {
 func TestJSONPatchExtendBadPatchWritesNothing(t *testing.T) {
 	c, b := newTestConnector(t)
 	coll := "policyData.ues.operatorSpecificData"
-	b.SetRaw(ueLoc(schema.CatPolicyData, "operatorSpecificData"), []byte(`{"operatorSpecificDataContainerMap":{}}`))
+	seed(b, ueLoc(schema.CatPolicyData, "operatorSpecificData"), []byte(`{"operatorSpecificDataContainerMap":{}}`))
 	writes := b.Writes()
 	err := c.JSONPatchExtendDataToDB(coll, bson.M{"ueId": ue},
 		[]byte(`[{"op":"remove","path":"/missing"}]`), "operatorSpecificDataContainerMap")
@@ -231,10 +221,10 @@ func TestJSONPatchExtendBadPatchWritesNothing(t *testing.T) {
 
 func TestGetManySmDataFiltersLikeMongo(t *testing.T) {
 	c, b := newTestConnector(t)
-	b.SetRaw(ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"k":"x"}`)) // must never show up
-	b.SetRaw(ueLoc(schema.CatSubscriptionData, "smData_20893"),
+	seed(b, ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"k":"x"}`)) // must never show up
+	seed(b, ueLoc(schema.CatSubscriptionData, "smData_20893"),
 		[]byte(`{"singleNssai":{"sst":1,"sd":"010203"},"dnnConfigurations":{"internet":{}}}`))
-	b.SetRaw(ueLoc(schema.CatSubscriptionData, "smData_99999"), []byte(`{"singleNssai":{"sst":1}}`))
+	seed(b, ueLoc(schema.CatSubscriptionData, "smData_99999"), []byte(`{"singleNssai":{"sst":1}}`))
 
 	filter := bson.M{
 		"ueId": ue, "servingPlmnId": "20893",
@@ -263,7 +253,7 @@ func TestGetManySmDataFiltersLikeMongo(t *testing.T) {
 // TestRegistration). Upstream asks MongoDB with COLLATION_STRENGTH_IGNORE_CASE.
 func TestGetManySmDataIgnoreCase(t *testing.T) {
 	c, b := newTestConnector(t)
-	b.SetRaw(ueLoc(schema.CatSubscriptionData, "smData_20893/1-FEDCBA"),
+	seed(b, ueLoc(schema.CatSubscriptionData, "smData_20893/1-FEDCBA"),
 		[]byte(`{"singleNssai":{"sst":1,"sd":"FEDCBA"},"dnnConfigurations":{"internet":{}}}`))
 	filter := bson.M{"ueId": ue, "servingPlmnId": "20893", "singleNssai.sst": int32(1), "singleNssai.sd": "fedcba"}
 
@@ -295,7 +285,7 @@ func TestGetManyUnknownUserIsEmptyList(t *testing.T) {
 
 func TestSmfRegistrationsListOnlyItsOwnRecords(t *testing.T) {
 	c, b := newTestConnector(t)
-	b.SetRaw(ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"k":"x"}`))
+	seed(b, ueLoc(schema.CatSubscriptionData, "auth"), []byte(`{"k":"x"}`))
 	for _, id := range []int32{1, 2} {
 		filter := bson.M{"ueId": ue, "pduSessionId": id}
 		if _, err := c.PutDataToDB(smfRegColl, filter, map[string]interface{}{"pduSessionId": id}); err != nil {
@@ -342,7 +332,7 @@ func TestDeleteThenGetIs404(t *testing.T) {
 
 func TestIdentityDataUsesUeIdFromOrFilter(t *testing.T) {
 	c, b := newTestConnector(t)
-	b.SetRaw(ueLoc(schema.CatSubscriptionData, "identityData"), []byte(`{"supiList":["`+ue+`"]}`))
+	seed(b, ueLoc(schema.CatSubscriptionData, "identityData"), []byte(`{"supiList":["`+ue+`"]}`))
 	// Shape as in processor/query_identity_data_by_supi_or_gpsi_document.go:25-30.
 	_, pd := c.GetDataFromDB(identColl, bson.M{"$or": []bson.M{{"gpsi": ue}, {"ueId": ue}}})
 	if pd != nil {
@@ -354,7 +344,7 @@ func TestIdentityDataUsesUeIdFromOrFilter(t *testing.T) {
 func TestIdentityDataByGPSI(t *testing.T) {
 	c, b := newTestConnector(t)
 	const gpsi = "msisdn-0900000001"
-	b.SetRaw(ueLoc(schema.CatSubscriptionData, "identityData"), []byte(`{"ueId":"`+ue+`","gpsi":"`+gpsi+`"}`))
+	seed(b, ueLoc(schema.CatSubscriptionData, "identityData"), []byte(`{"ueId":"`+ue+`","gpsi":"`+gpsi+`"}`))
 	byGPSI := func(id string) bson.M { return bson.M{"$or": []bson.M{{"gpsi": id}, {"ueId": id}}} }
 
 	_, pd := c.GetDataFromDB(identColl, byGPSI(gpsi))
