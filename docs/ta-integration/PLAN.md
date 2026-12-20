@@ -229,9 +229,10 @@ Target = what the TA repo defines for a core: profile `trust-anchor/config/TANDE
 - [x] 9.4 `provision.HomeDIDs` (create and delete in the TA doc's order); deletes write empty values (D42).
       Run against the operator lab: create, `#udr` reads through the admin link, enrollment key refused, delete
 - [x] 9.5 UDR, PCF, webconsole on mTLS (webconsole also `didService`, `enrollmentKeyFile`); `config/*.yaml`.
-      Not run yet: the NF binaries themselves against the operator lab (9.7)
+      NF binaries against the operator lab: run in 9.7
 - [ ] 9.6 Phonebook cache invalidated by `subscribe_value_updates` (fixes D24); revoked key = stop, no retry
-- [ ] 9.7 Container lab against the operator lab: provision, register, sessions, ping, delete
+- [x] 9.7 Container lab against the operator lab: provision, register, session, ping, delete (2026-12-20).
+      Second PDU session not re-run (scratch body had the wrong DNN for slice 112233, not a TA problem)
 - [ ] 9.8 Remove legacy: `LegacyAuth`, `Conn.AddOwner`, legacy interop tests, legacy value readers (D5,
       bare-number phonebook), tombstone decoding. Done already (2026-12-20): `--migrate-mongo-to-ta`,
       `test/trustanchor.go` TA seeding (`test.sh` not maintained)

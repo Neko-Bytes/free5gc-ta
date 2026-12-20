@@ -1,19 +1,17 @@
 # Container lab: the core, the TA, a gNB and a UE in Docker
 
-> **2026-12-20: out of date.** This page describes the lab against the old `config/TA` TA (legacy
-> listener). The NFs now need the TA's operator lab and mTLS (decisions D41); the page is rewritten in
-> PLAN.md phase 9.7. Until then use [howto.md](howto.md) for the operator lab.
-
-PLAN.md phase 8, decisions D29. Status: **built and run end to end on 2026-12-10** (LOG.md): a UE registers,
-gets two PDU sessions and pings through the UPF, with UDR, PCF and the webui on the TA.
+PLAN.md phases 8 and 9.7, decisions D29 and D41. First run end to end on 2026-12-10 against the old
+`config/TA` TA (legacy listener); since 2026-12-20 against the TA's own operator lab
+(`trust-anchor/deploy/tandem-lab-operator`, profile `config/TANDEM-core`): mTLS, one key per NF,
+home DIDs (LOG.md).
 
 ## What runs where
 
 | Part | Comes from | Network |
 |---|---|---|
 | 12 NFs, MongoDB, UERANSIM (gNB + UE) | upstream `free5gc-compose` at `887b9a1`, unchanged, images v4.2.3 | `tasdk-lab_privnet` 10.100.200.0/24 (bridge `br-free5gc`) |
-| UDR, PCF, webui | our fork: `docker/Dockerfile` (upstream v4.2.3 image + our binary; webui also our frontend) | `privnet` + `trust-anchor_monitoring` |
-| Trust anchor | `trust-anchor/docker-compose.yml` (its own project) | `trust-anchor_monitoring` |
+| UDR, PCF, webui | our fork: `docker/Dockerfile` (upstream v4.2.3 image + our binary; webui also our frontend) | `privnet` + `tandem-lab-operator_core` |
+| Trust anchor, its DID service, Trillian | `trust-anchor/deploy/tandem-lab-operator` (the TA team's lab, its own project) | `tandem-lab-operator_core` |
 
 MongoDB stays, but holds no provisioned subscriber data any more (PLAN.md phase 10): PCF's per-session
 charging rows (read by CHF) and the webui's users, tenants and profiles.
@@ -50,7 +48,10 @@ mounts silently point to free5gc-compose's own files.
 ## Start
 
 ```
-cd ~/dfki/trust-anchor && docker compose up -d          # the TA; creates trust-anchor_monitoring
+cd ~/dfki/trust-anchor/deploy/tandem-lab-operator
+./setup.sh udr pcf webconsole                           # once: lab CA, NF keys, core DID document
+TA_PORT=9446 DID_SERVICE_PORT=8082 docker compose up --build -d   # creates tandem-lab-operator_core
+docker compose logs trust-anchor | grep 'TA DID'        # must match taDid in docker/config/*.yaml
 cd ~/dfki/free5gc/docker
 docker compose config --quiet                           # merge check, needs no daemon
 UDR_COMMIT=$(git -C ../NFs/udr rev-parse --short=8 HEAD) \
@@ -59,19 +60,24 @@ WEBUI_COMMIT=$(git -C ../webconsole rev-parse --short=8 HEAD) \
 docker compose up -d --build
 docker compose logs free5gc-udr | grep -E 'version|tasdk'   # expect our commit, then "[tasdk] connected"
 ```
+The keys come from the operator lab's `generated/keys/` (git-ignored), mounted read-only, one per NF:
+`udr.pem`, `pcf.pem`, `webconsole.pem`, and for the webui also `core-enrollment.pem`. All three present
+the core's DID `did:web:dids.core.tandem.lab` and act as the core's owner. The webui reaches the DID
+service as `did-service:8080`.
 `pull_policy: build`: every `up` rebuilds our three images (UDR, PCF, webui) from the working tree (Go
 and yarn caches keep it fast). The start banner shows `tasdk-lab` and the commit given in `UDR_COMMIT` /
 `PCF_COMMIT` / `WEBUI_COMMIT`. PCF reads flow rules, QoS flows and charging data from the TA
 ([pcf.md](pcf.md)); CHF stays the upstream image (it reads only PCF's per-session rows in MongoDB).
 
 Stop: `docker compose down` in `free5gc/docker` (MongoDB volume kept; add `-v` to drop it). The TA runs in
-its own project: `cd ~/dfki/trust-anchor && docker compose stop`. Never `down -v` there: that deletes the
-TA's data (decisions D38).
+its own project: `cd ~/dfki/trust-anchor/deploy/tandem-lab-operator && docker compose stop`. `down -v` there
+deletes the TA's data and its key: the TA gets a new `taDid`, and every NF config must be changed.
+The old `config/TA` lab (`~/dfki/trust-anchor`) is no longer used by the core; never `down -v` it (D38).
 
 ## UE
 
-Use a **new SUPI for each run** (decisions D38): the TA keeps every owner for ever, and its volumes hold
-other work, so they are never wiped for the lab. Provision the subscriber in our webui
+Use a **new SUPI for each run** (decisions D38): the TA keeps every owner for ever. Each subscriber
+created in the webui gets a home DID at the DID service (`did-service` log: `[DID-SERVICE] created ...`). Provision the subscriber in our webui
 (`http://localhost:5000`, admin / free5gc) with the key and OPc of free5gc-compose `config/uecfg.yaml`
 (the UI's defaults are the same values), but your own SUPI. Then start the UE with that SUPI:
 ```
@@ -88,12 +94,14 @@ Checks that prove the TA path (done 2026-12-10):
 - A subscriber created in our webui has **no** document in MongoDB, yet PCF writes per-session charging
   rows for it (`policyData.ues.chargingData` with `ratingGroup`): their quota and method come from the TA.
 - After DELETE in the webui and 30 s (phonebook cache, D24), a new registration is rejected: UDR answers
-  404 to the authentication-subscription query.
+  404 to the authentication-subscription query. The DID service logs `deleted <home DID>`.
 
 ## Known limits
 
-- The TA's legacy listener has no authentication. It stays on the Docker network and on the host's
-  `127.0.0.1` (TA compose default `TA_LEGACY_BIND`); do not publish it further.
+- The DID service's internal API has no authentication: only the operator lab's network and the host's
+  `127.0.0.1` reach it (TA doc). The private keys in `generated/keys/` are lab keys.
+- A key that is not in the core's DID document: the NF keeps retrying with "server preface: EOF"; the TA
+  log names the reason (`certificate key is not an authentication key`).
 - After deleting a subscriber, UDR may still find the old owner for up to 30 s (phonebook cache,
   decisions D24). Wait before testing "deleted subscriber is rejected".
 - The TA keeps every owner forever: re-provisioning the same SUPI creates a new owner each time.

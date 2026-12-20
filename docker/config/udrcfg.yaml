@@ -16,8 +16,11 @@ configuration:
   mongodb: # unused with trust-anchor; kept as in free5gc-compose
     name: free5gc # Database name in MongoDB
     url: mongodb://db:27017 # URL of MongoDB
-  trustAnchor: # [TA LAB] the TA container on the external network trust-anchor_monitoring
-    addr: trust-anchor:9000 # legacy listener (id-bin, no authentication)
+  trustAnchor: # [TA LAB] the TA's operator lab (trust-anchor/deploy/tandem-lab-operator), network tandem-lab-operator_core
+    addr: trust-anchor:9443 # mTLS listener
+    keyFile: /free5gc/ta-keys/udr.pem # #udr in the core's DID (mounted from the lab's generated/keys)
+    did: did:web:dids.core.tandem.lab # the core's DID (TA admin-did)
+    taDid: did:key:z6MkuwcowS6Ca6vNYS8Ytr7txbjM7n4UJk18zhni7JbyeedZ # docker compose logs trust-anchor | grep 'TA DID' (operator lab)
   nrfUri: http://nrf.free5gc.org:8000 # a valid URI of NRF
   nrfCertPem: cert/nrf.pem
 

@@ -1,7 +1,9 @@
-# Container lab (PLAN.md phase 8, decisions D29): upstream free5gc-compose, unchanged, plus our UDR,
-# PCF (decisions D36) and webui on the trust anchor (TA). Needs, next to this repo:
+# Container lab (PLAN.md phases 8, 9.7; decisions D29, D41): upstream free5gc-compose, unchanged, plus our
+# UDR, PCF (decisions D36) and webui on the trust anchor (TA). Needs, next to this repo:
 #   ../free5gc-compose at 887b9a1 (images v4.2.3 = our submodules)
-#   the TA's compose project running (network trust-anchor_monitoring, service trust-anchor)
+#   the TA's operator lab running: ../trust-anchor/deploy/tandem-lab-operator (./setup.sh udr pcf webconsole,
+#   docker compose up -d); network tandem-lab-operator_core, services trust-anchor and did-service.
+#   Its generated/keys are mounted read-only: each NF gets only its own key.
 # Run from this folder: docker compose up -d   (docs/ta-integration/container-lab.md)
 #
 # How the merge works: include loads the base file; its relative paths stay relative to its own folder.
@@ -31,6 +33,7 @@ services:
         COMMIT_HASH: ${UDR_COMMIT:-dev}
     volumes:
       - ./config/udrcfg.yaml:/free5gc/config/udrcfg.yaml
+      - ../../trust-anchor/deploy/tandem-lab-operator/generated/keys/udr.pem:/free5gc/ta-keys/udr.pem:ro
     networks:
       ta: {}
 
@@ -50,6 +53,7 @@ services:
         COMMIT_HASH: ${PCF_COMMIT:-dev}
     volumes:
       - ./config/pcfcfg.yaml:/free5gc/config/pcfcfg.yaml
+      - ../../trust-anchor/deploy/tandem-lab-operator/generated/keys/pcf.pem:/free5gc/ta-keys/pcf.pem:ro
     networks:
       ta: {}
 
@@ -69,6 +73,8 @@ services:
         COMMIT_HASH: ${WEBUI_COMMIT:-dev}
     volumes:
       - ./config/webuicfg.yaml:/free5gc/config/webuicfg.yaml
+      - ../../trust-anchor/deploy/tandem-lab-operator/generated/keys/webconsole.pem:/free5gc/ta-keys/webconsole.pem:ro
+      - ../../trust-anchor/deploy/tandem-lab-operator/generated/keys/core-enrollment.pem:/free5gc/ta-keys/core-enrollment.pem:ro
     networks:
       ta: {}
 
@@ -78,5 +84,5 @@ services:
 
 networks:
   ta:
-    name: trust-anchor_monitoring
+    name: tandem-lab-operator_core # the TA's operator lab
     external: true

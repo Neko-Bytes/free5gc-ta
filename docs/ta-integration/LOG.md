@@ -524,3 +524,22 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
   webconsole WebUI/factory/webui_service). `test/`: vet ok, compiles (`go test -exec /bin/true`).
   Pre-commit hook: `test/` is compiled, not run (its TestMain starts the core).
 - Not run: UDR, PCF and webconsole binaries against the operator lab; `docker/config/` still legacy (9.7).
+
+## 2026-12-20 — Phase 9.7: container lab against the TA's operator lab
+
+- `docker/compose.yaml`: external network `tandem-lab-operator_core` (was `trust-anchor_monitoring`); the operator
+  lab's `generated/keys/*.pem` mounted read-only, each NF only its own key (webui also `core-enrollment.pem`).
+  `docker/config/{udr,pcf,webui}cfg.yaml`: `trust-anchor:9443`, `keyFile`, `did`, `taDid`; webui `did-service:8080`.
+  `container-lab.md` rewritten for the operator lab.
+- Run (`docker compose up -d`, images rebuilt from the working tree):
+  - UDR, PCF, webui: `connected to trust anchor TANDEM-Operator` as `did:web:dids.core.tandem.lab` (webui: owner 1).
+  - Create through the webui API (new SUPI, D38): 201 in 27 ms; DID service created a home DID, the TA bound it to
+    owner 4, then the DID service removed `#core-enrollment`.
+  - UE (UERANSIM): registration accepted, PDU session 1 up (`uesimtun0` 10.60.0.4), ping 8.8.8.8 through the UPF
+    (2 of 3 answered; the first is lost as in earlier runs).
+  - PDU session 2 refused by SMF (5GSM cause 50): the body for this run came from `test/` data helpers, which give
+    slice 112233 the DNN `internet2`; the lab UE asks for `internet`. The webui's form defaults match the UE; not
+    re-run.
+  - Delete through the webui: 204; DID service deleted the home DID, TA refresh "gone". 31 s later (phonebook
+    cache, D24) the UE was rejected: UDR 404 on authentication-subscription (UE log: `CONGESTION`, AMF behaviour).
+- Not run: the webui frontend by hand; PDU session 2; CHF charging rows.
