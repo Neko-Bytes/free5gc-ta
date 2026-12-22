@@ -37,6 +37,7 @@ type testTA struct {
 	writeOrder []string
 	addErr     error
 	failWrite  string // the write of this key fails and stores nothing
+	retireErr  error  // Retire fails with it
 	loseAnswer string // the write of this key is stored, but the caller gets a timeout
 }
 
@@ -57,6 +58,9 @@ func (t *testTA) NewOwner(context.Context) (uint64, string, error) {
 func (t *testTA) Retire(_ context.Context, homeDID string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.retireErr != nil {
+		return t.retireErr
+	}
 	t.writeOrder = append(t.writeOrder, "retire "+homeDID)
 	return nil
 }
@@ -342,6 +346,38 @@ func TestDeleteClearsDataThenPhonebook(t *testing.T) {
 	existed, err = p.Delete(ctx, supi)
 	if err != nil || existed {
 		t.Fatalf("second Delete = (%v, %v), want (false, nil)", existed, err)
+	}
+}
+
+// The DID service is down: the data is gone, but the tenant's users must still see the
+// subscriber, and a retry must finish the delete.
+func TestDeleteRetryAfterFailedRetire(t *testing.T) {
+	p, ta, store := newTest(t)
+	ctx := context.Background()
+	d := sample()
+	d.Records = append(d.Records, Record{Coll: tenantColl, Data: []byte(`{"tenantId":"A"}`)})
+	s, err := p.Create(ctx, supi, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ta.retireErr = errors.New("fake: DID service down")
+	if _, err := p.Delete(ctx, supi); !errors.Is(err, ta.retireErr) {
+		t.Fatalf("Delete error = %v, want the DID service error", err)
+	}
+	left, err := store.List(ctx, s.Owner, schema.CatSubscriptionData, "")
+	if err != nil || len(left) != 1 || left["tenant"] == nil {
+		t.Errorf("left after the failed delete = %v (%v), want only the tenant record", left, err)
+	}
+
+	ta.retireErr = nil
+	if existed, err := p.Delete(ctx, supi); err != nil || !existed {
+		t.Fatalf("second Delete = (%v, %v), want (true, nil)", existed, err)
+	}
+	if left, _ := store.List(ctx, s.Owner, schema.CatSubscriptionData, ""); len(left) != 0 {
+		t.Errorf("left after the delete = %v, want nothing", left)
+	}
+	if _, err := p.Lookup(ctx, supi); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Lookup after Delete: %v, want ErrNotFound", err)
 	}
 }
 

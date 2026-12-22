@@ -140,11 +140,12 @@ Read the packages from the bottom up, in this order.
   - `Put(supi, Data)`: replaces the named records and item sets; creates the subscriber if missing.
   - `Delete(supi)`: clears categories 3 and 4 of the owner (`tastore.Clear`: every value, also ones tasdk
     did not write; empty values, D42; a category without link is skipped, D45), retires the home DID,
-    then removes the phonebook entry.
+    empties the tenant record (kept until here, so a failed delete stays visible to the tenant; D47),
+    then removes the phonebook entry. A second `Delete` finishes one that failed.
   - `Lookup`, `List`, and on a `Subscriber`: `Get(coll, params)`, `Items(coll, params)`.
   - `Data` = `Records` (one value each) + `Sets` (all items of a list, e.g. all slices).
 - **Important rules:**
-  - Order: Create = owner (home DID) → data → phonebook **last**. Delete = data → home DID → phonebook **last**.
+  - Order: Create = owner (home DID) → data → phonebook **last**. Delete = data → home DID → tenant record → phonebook **last**.
   - Errors from `HomeDIDs` show a home DID as `did:...:ue:<id>`: it names one subscriber, and the
     webconsole logs these errors (`internal/redact`, shared with `directory`'s SUPI and GPSI redaction; D45).
   - A Create that fails after the new owner removes the GPSI entry it wrote and retires the home DID,

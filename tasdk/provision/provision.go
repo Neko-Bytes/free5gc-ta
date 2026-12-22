@@ -58,6 +58,10 @@ var (
 // data (TS 29.505 IdentityData) and the webconsole wrote to MongoDB before.
 const identityColl = "subscriptionData.identityData"
 
+// tenantColl holds the webconsole's tenant of the subscriber (decisions D35). Delete keeps it
+// until the home DID is gone.
+const tenantColl = "webconsole.tenant"
+
 type identity struct {
 	UeID string `json:"ueId"`
 	GPSI string `json:"gpsi"`
@@ -335,7 +339,7 @@ func (p *Provisioner) putWithGPSI(ctx context.Context, s Subscriber, d Data) err
 		return fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
 	}
 	if gpsi == "" {
-		if _, err := p.store.Delete(ctx, s.identityKey()); err != nil {
+		if _, err := p.store.Delete(ctx, s.fixedKey(identityColl)); err != nil {
 			return fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
 		}
 	}
@@ -383,7 +387,7 @@ func (p *Provisioner) LookupGPSI(ctx context.Context, gpsi string) (Subscriber, 
 func (s Subscriber) GPSI(ctx context.Context) (string, error) { return s.gpsi(ctx) }
 
 func (s Subscriber) gpsi(ctx context.Context) (string, error) {
-	b, err := s.p.store.Get(ctx, s.identityKey())
+	b, err := s.p.store.Get(ctx, s.fixedKey(identityColl))
 	if errors.Is(err, ErrNotFound) {
 		return "", nil
 	}
@@ -397,13 +401,15 @@ func (s Subscriber) gpsi(ctx context.Context) (string, error) {
 	return id.GPSI, nil
 }
 
-func (s Subscriber) identityKey() tastore.Key {
-	r, _ := subscriberResource(identityColl) // in the schema table: cannot fail
+// fixedKey returns the key of identityColl or tenantColl.
+func (s Subscriber) fixedKey(coll string) tastore.Key {
+	r, _ := subscriberResource(coll) // in the schema table, without parameters: cannot fail
 	key, _ := r.Key(nil)
 	return tastore.Key{Owner: s.Owner, Category: r.Category, Name: key}
 }
 
-// Delete clears all data of the subscriber, then removes its phonebook entry.
+// Delete clears all data of the subscriber, then removes its phonebook entry. If it fails in
+// between, the subscriber stays in List without data, and a second Delete finishes the job.
 // existed is false if the subscriber was not in the phonebook.
 // The owner itself stays in the TA (the TA cannot delete owners); its home DID is deleted.
 func (p *Provisioner) Delete(ctx context.Context, supi string) (existed bool, err error) {
@@ -420,29 +426,42 @@ func (p *Provisioner) Delete(ctx context.Context, supi string) (existed bool, er
 	if err := p.dir.RemoveOtherGPSIs(ctx, supi, ""); err != nil {
 		return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
 	}
+	tenant := s.fixedKey(tenantColl)
 	// Every value, also ones tasdk did not write (a UE that took over its owner may write
-	// its own), as the TA documents a delete (D42).
+	// its own), as the TA documents a delete (D42). The tenant record stays until the home DID
+	// is gone: if that fails, the tenant's users still see the subscriber and can retry (D47).
 	for _, cat := range schema.SubscriberCategories() {
-		_, err := p.store.Clear(ctx, s.Owner, cat)
-		if errors.Is(err, taconn.ErrDenied) {
-			// The owner withdrew the core's link: the core can neither read nor empty these
-			// values, they are the owner's now. Retire and phonebook below still end the
-			// subscription.
-			continue
+		var keep []string
+		if cat == tenant.Category {
+			keep = []string{tenant.Name}
 		}
-		if err != nil {
-			return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
+		if err := p.clear(ctx, s.Owner, cat, keep...); err != nil {
+			return true, err
 		}
 	}
 	// From now on nobody can act as the owner (also not a UE that took it over).
 	if err := p.owners.Retire(ctx, s.homeDID); err != nil {
 		return true, fmt.Errorf("provision delete (owner %d): retire home DID: %w", s.Owner, err)
 	}
+	if err := p.clear(ctx, s.Owner, tenant.Category); err != nil {
+		return true, err
+	}
 	// Last step: the subscriber disappears for the UDR (after its phonebook cache TTL).
 	if err := p.dir.Remove(ctx, supi); err != nil {
 		return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
 	}
 	return true, nil
+}
+
+// clear empties one category of a subscriber that is being deleted.
+func (p *Provisioner) clear(ctx context.Context, owner uint64, cat byte, keep ...string) error {
+	_, err := p.store.Clear(ctx, owner, cat, keep...)
+	if err != nil && !errors.Is(err, taconn.ErrDenied) {
+		return fmt.Errorf("provision delete (owner %d): %w", owner, err)
+	}
+	// ErrDenied: the owner withdrew the core's link. The core can neither read nor empty these
+	// values, they are the owner's now. Retire and phonebook still end the subscription.
+	return nil
 }
 
 // Get reads one record of the subscriber. The error wraps ErrNotFound if it is missing.

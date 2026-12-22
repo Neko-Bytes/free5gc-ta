@@ -49,10 +49,12 @@ missing one (`requireLogin`, `maySeeSubscriber` in `ta_subscriber.go`; D46).
 | `POST /api/subscriber/:ueId/:plmn[/:n]` | `provision.Create` with GPSI and the creator's tenant | 409 exists (any tenant), 400 bad data or `duplicate gpsi`, 503 not connected, 500 other |
 | `PUT /api/subscriber/:ueId/:plmn` | `provision.Put` (creates if missing; removed slices are deleted; GPSI moved; tenant kept, on a create the creator's). The path may be a GPSI; an unknown one → 404 | same |
 | `PATCH ...` | `provision.Patch`: RFC 7396 merge into the stored records, as MongoDB's `RestfulAPIMergePatch` did; slices replaced; GPSI and tenant unchanged; unknown subscriber → 404 | same |
-| `DELETE /api/subscriber/:ueId/:plmn` | `provision.Delete` (all PLMNs, D31; GPSI freed) | nothing changed, a retry sees the same state |
+| `DELETE /api/subscriber/:ueId/:plmn` | `provision.Delete` (all PLMNs, D31; GPSI freed) | data may be gone already; the subscriber stays in the list with PLMN `incomplete` until a retry finishes (D47) |
 | `DELETE /api/subscriber` (several) | `provision.Delete` for each | stops at the first error; the ones before it are gone |
 | `GET /api/subscriber/:ueId/:plmn` | read from the TA; a GPSI is turned into the SUPI through the GPSI index | not in TA: **404** (was: 200 with empty data from MongoDB) |
-| `GET /api/subscriber` | TA rows, filtered by the tenant record (D35). Data the core cannot read: one row with PLMN `unreadable`, so it can still be deleted | 500/503 |
+| `GET /api/subscriber` | TA rows, filtered by the tenant record (D35). Data the core cannot read: one row with PLMN `unreadable`, so it can still be deleted. No data (a delete stopped halfway): PLMN `incomplete` | 500/503 |
+| `DELETE /api/tenant/:tenantId` | reads the list; **409** while the tenant has subscribers (D47). Then MongoDB: users, tenant | 500/503, nothing deleted |
+| `GET /api/registered-ue-context` | not admin: AMF's UEs, only those of the tenant's subscribers (D47) | 500/503 |
 | `POST /api/verify-staticip` | the other subscribers' slices from the TA (reads every subscriber) | 500 |
 | `GET /api/charging-data/:method` | provisioned charging data from the TA, MongoDB shape (`tasdk/policydata`) | 500/503 |
 
@@ -60,13 +62,18 @@ Error answers carry a short cause (`trust anchor error`, `trust anchor not conne
 problem, `duplicate gpsi`, or `<ueId> already exists`), never internal error text. Logs name the
 route and the owner, never the SUPI.
 
+`POST /api/change-password` changes the password of the logged-in user (from the token). Body: `currentPassword`,
+`encryptedPassword` (the new password in plain text; upstream's field name). Wrong current password: **403** (D47).
+
+A subscriber delete also removes that subscriber's CDR file in `/tmp/webconsole/`, not the others' (D47).
+
 ## New subscribers get a home DID
 
 `webui_service/trust_anchor.go` builds `provision.HomeDIDs` from `trustAnchor.didService` and
 `trustAnchor.enrollmentKeyFile` (both required). Each create runs the TA doc's step 2
 (`docs/free5gc-ta-tandem-integration.md` in trust-anchor): new home DID at the DID service →
 `add_owner` as that DID with the core enrollment key → remove the key → data → phonebook entry
-`{ownerId, homeDid}`. Delete: data (empty values) → delete the home DID → phonebook. The old one-off
+`{ownerId, homeDid}`. Delete: data (empty values) → delete the home DID → tenant record → phonebook. The old one-off
 MongoDB migration (`--migrate-mongo-to-ta`) was removed (decisions D41).
 
 ## Start-up
@@ -92,7 +99,8 @@ until the TA is connected, every subscriber request answers **503**. Log lines: 
   removed the PLMN-independent data (authentication, policy, GPSI map), so the subscriber was gone in
   effect there too (D31).
 - POST of several subscribers (`/:n`) stops at the first failure; the subscribers before it stay
-  (upstream behaviour). With a GPSI, each gets the next MSISDN (D46).
+  (upstream behaviour). With a GPSI, each gets the next MSISDN (D46). The UI does not use
+  `/:n`: it sends one POST per subscriber and counts IMSI and MSISDN up itself (`incrementId`).
 - `provision` serializes writes per SUPI (and the GPSI index per GPSI) inside one webconsole process
   only. Two webconsoles could still race.
 - The form shows the live SQN (UDR advances it in `auth`, not in `webAuth`) and sends it back on save. If the

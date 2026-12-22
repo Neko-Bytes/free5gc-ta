@@ -101,6 +101,9 @@ and ue-policy-set GET (404), sm-data GET and influence/BDT/usage-monitoring writ
 PATCH policy sm-data stores each limit of the body as its own usage-monitoring record
 (`usageMon_<limitId>`); a new limit is added. Before D46 it always answered 500 (wrong key parameter).
 
+Influence data for an S-NSSAI without SD: the query matches records without the field (`BuildSnssaiMatchList`,
+D47). Before, it asked for an empty string and never matched.
+
 ## Known limits (not fixed yet)
 
 - Identity data by GPSI (`/subscription-data/msisdn-.../identity-data`) goes through the GPSI index

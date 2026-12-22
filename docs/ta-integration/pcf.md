@@ -45,7 +45,11 @@ So **CHF is unchanged**: it only ever read the per-session copies (`NFs/chf/pkg/
 ## Behaviour kept and changed
 
 - Same answer when nothing matches: no documents, or `nil` for charging data (as `RestfulAPIGetOne`).
-- A TA error is logged and PCF goes on without the lists, as upstream did on a MongoDB error.
+- Changed (D47): a TA error rejects the session (500 `SYSTEM_FAILURE`), before PCF changes any state
+  (`readProvisioned` in `smpolicy.go`). Upstream logged the MongoDB error and went on without the lists, so
+  the session had no charging. If UDR cannot answer the influence-data query, PCF goes on without it.
+- Kept: an influence-data notification for a running session (`notifier.go`) only logs a TA error; the new
+  rule then has no charging.
 - Changed: upstream's charging lookup could return a per-session copy of an **earlier** session (its
   filter did not exclude `ratingGroup`), and the new session then started from that session's
   remaining quota. Now it always starts from the provisioned data.

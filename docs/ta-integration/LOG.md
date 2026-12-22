@@ -663,3 +663,20 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
 - Checks: gofmt, vet, `go test -race ./...` in tasdk, UDR, PCF and webconsole `backend`; golangci-lint 0 (UDR
   `processor`: the 4 old findings).
 - Not run: the container lab, the interop tests, keepalive against a TA host that disappears.
+
+## 2026-12-23 — Third code review: 10 of 11 findings fixed (D47)
+
+- tasdk: `Delete` keeps the tenant record until the home DID is gone; `tastore.Clear` takes keys to keep.
+  Test: `TestDeleteRetryAfterFailedRetire`.
+- UDR: influence data of a slice without SD. Test: `TestBuildSnssaiMatchList`.
+- PCF: 500 when the TA fails (`readProvisioned`), no panic when UDR fails (`readInfluenceData`) or when an influence
+  notification meets charging data without a method (`setChargingMethod`, no own test). Tests: `TestReadProvisioned`,
+  `TestCreateSmPolicyFailsWithoutTA`, `TestReadInfluenceDataUDRFailure`. `tadata.SetReader` is for tests.
+- Webconsole: row `incomplete`; tenant delete 409; registered UEs of a tenant from the TA; a delete removes only the
+  subscriber's own CDR file; password change. Tests: `subscriber_handlers_internal_test.go`. The MongoDB steps of the
+  password change and of the tenant delete have no test (no MongoDB in the unit tests).
+- Frontend: several subscribers get consecutive GPSIs; IMSIs keep leading zeros (`001...` lost them);
+  current password field. Test: `utils.test.ts` (`incrementId`).
+- Checks: gofmt, vet, `go test -race ./...` in tasdk, UDR, PCF and webconsole `backend`; golangci-lint 0 (UDR
+  `processor`: the 4 old findings); frontend vitest and `vite build`.
+- Not run: the container lab, the interop tests, the changed pages in a browser.

@@ -349,3 +349,23 @@ Decisions behind the fixes:
 - **Webconsole shutdown** cancels running requests after 3 s and gives them 6 s to undo a half-created subscriber.
 - Not taken: compare the submitted SQN with the stored one on save. The form now shows the live SQN, which is enough
   without guessing what the operator meant.
+
+**D47. Findings of the third code review, fixed (2026-12-23).**
+A `/code-review` of the code around tasdk listed 11 issues; each was checked in the code first, all held. 10 are fixed.
+- **PCF refuses a session when a TA read fails** (500 `SYSTEM_FAILURE`). Before, it logged the error and accepted
+  the session without charging, QoS flows or flow rules: traffic nobody bills. All TA reads now happen before PCF
+  changes any state (`readProvisioned`). Missing data is still no error. SMF rejects the PDU session with the
+  5GSM cause "network failure" (`NFs/smf/internal/sbi/processor/pdu_session.go:239`). Cost: no new sessions while the
+  TA is down. Influence data stays optional: if UDR fails, the session starts without it (it panicked).
+- **A tenant with subscribers cannot be deleted** (409). Not taken: delete them all in the same request. That
+  retires their home DIDs for ever and can stop halfway.
+- **`provision.Delete` keeps the tenant record until the home DID is gone.** The order of the TA's document (data,
+  home DID, phonebook) stays; only this one record is emptied after the DID. A delete that stops halfway leaves a
+  row with PLMN `incomplete`, which the tenant's users can delete again.
+- **A password change is for the logged-in user only** and needs the current password. Before, a user could set the
+  password of anyone in the same tenant, also of `admin`, and then read every K and OPc.
+- An S-NSSAI without SD matches only records without SD (`$exists: false`), as in the sm-data query.
+- Not fixed: the FTP login for CDR files is in the source (`webconsole/backend/billing/server.go`,
+  `NFs/chf/internal/cgf/cgf.go`). A fix must change CHF in the same step, and CHF is an unmodified submodule.
+- Not changed: when UDR **notifies** PCF of new influence data for a running session and the TA read fails, PCF
+  still applies the rule without charging (`notifier.go`).

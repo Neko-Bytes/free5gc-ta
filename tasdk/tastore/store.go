@@ -150,15 +150,16 @@ func (s *Store) List(ctx context.Context, owner uint64, category byte, prefix st
 
 // Clear deletes every value of one category, also values that are no tasdk envelope
 // (e.g. written by a UE that took over its owner): it writes an empty value to each key
-// that has a value, without decoding it. It returns how many keys it emptied.
-func (s *Store) Clear(ctx context.Context, owner uint64, category byte) (int, error) {
+// that has a value, without decoding it. It leaves the keys in keep as they are. It returns
+// how many keys it emptied.
+func (s *Store) Clear(ctx context.Context, owner uint64, category byte, keep ...string) (int, error) {
 	entries, err := s.listRaw(ctx, owner, category)
 	if err != nil {
 		return 0, fmt.Errorf("tastore clear owner=%d cat=%#02x: %w", owner, category, err)
 	}
 	n := 0
 	for _, name := range slices.Sorted(maps.Keys(entries)) {
-		if len(entries[name]) == 0 {
+		if len(entries[name]) == 0 || slices.Contains(keep, name) {
 			continue // already deleted: every write is a permanent audit-log entry
 		}
 		k := Key{Owner: owner, Category: category, Name: name}
