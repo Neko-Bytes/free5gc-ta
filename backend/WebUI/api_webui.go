@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -893,6 +894,10 @@ func GetSubscriberByID(c *gin.Context) {
 
 	logger.ProcLog.Infoln("Get One Subscriber Data")
 
+	claims, ok := requireLogin(c)
+	if !ok {
+		return
+	}
 	ueId, err := gpsiToSupi(c.Request.Context(), c.Param("ueId"))
 	if err != nil {
 		taErrorResponse(c, "", err)
@@ -907,7 +912,9 @@ func GetSubscriberByID(c *gin.Context) {
 		})
 		return
 	}
-	// 1. Query Trust Anchor for subscriber. Not in the TA: MongoDB (older subscribers).
+	if _, ok = maySeeSubscriber(c, claims, ueId); !ok {
+		return
+	}
 	taSubsData, taErr := TaGetSubscriber(c.Request.Context(), ueId, servingPlmnId)
 	if taErr == nil {
 		logger.ProcLog.Infoln("[GetSubscriberByID] found the subscriber in the trust anchor")
@@ -959,7 +966,13 @@ func PostSubscriberByID(c *gin.Context) {
 		})
 		return
 	}
-	ueId := strings.Split(c.Param("ueId"), "-")[1]
+	ueId, isImsi := strings.CutPrefix(c.Param("ueId"), "imsi-")
+	if !isImsi {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"cause": "ueId format incorrect",
+		})
+		return
+	}
 	servingPlmnId := c.Param("servingPlmnId")
 	userNumber := c.Param("userNumber")
 	if userNumber == "" {
@@ -973,13 +986,14 @@ func PostSubscriberByID(c *gin.Context) {
 		})
 		return
 	}
-	gpsi := getMsisdn(toBsonM(subsData.AccessAndMobilitySubscriptionData)["gpsis"])
+	// The GPSI is optional. "msisdn-" alone means none (see taData).
+	gpsis := subsData.AccessAndMobilitySubscriptionData.Gpsis
+	gpsi := getMsisdn(gpsis)
+	gpsiIndex := slices.Index(gpsis, gpsi)
+	msisdn := strings.TrimPrefix(gpsi, msisdnPrefix)
 	gpsiInt := 0
-	if gpsi != "" {
-		if len(gpsi) > 7 && gpsi[:7] == msisdnPrefix { // case: MSISDN
-			gpsiInt, err = strconv.Atoi(gpsi[7:])
-		}
-
+	if msisdn != "" {
+		gpsiInt, err = strconv.Atoi(msisdn)
 		if err != nil {
 			logger.ProcLog.Errorf("PostSubscriberByID err: %+v", err)
 			c.JSON(http.StatusBadRequest, gin.H{
@@ -1000,7 +1014,9 @@ func PostSubscriberByID(c *gin.Context) {
 
 	for i := 0; i < userNumberTemp; i++ {
 		ueId = fmt.Sprintf("imsi-%015d", ueIdTemp)
-		if gpsiInt != 0 {
+		if msisdn != "" {
+			// Each subscriber gets the next MSISDN, with the leading zeros of the first one.
+			gpsis[gpsiIndex] = fmt.Sprintf("%s%0*d", msisdnPrefix, len(msisdn), gpsiInt)
 			// [MONGO REMOVED] duplicate check in MongoDB's identity map; provision.Create
 			// refuses a GPSI of another subscriber (400 "duplicate gpsi"), decisions D34.
 			// if !validate(ueId, gpsi) { ... "duplicate gpsi" ... }
@@ -1008,7 +1024,6 @@ func PostSubscriberByID(c *gin.Context) {
 		}
 		ueIdTemp += 1
 
-		subsData.AccessAndMobilitySubscriptionData.Gpsis[0] = gpsi
 		// [MONGO REMOVED] "already exists" check of any tenant in MongoDB; provision.Create
 		// answers ErrExists (409) for a subscriber of any tenant.
 		// filterUeIdOnly := bson.M{"ueId": ueId}
@@ -1400,6 +1415,10 @@ func dbOperation(
 func PutSubscriberByID(c *gin.Context) {
 	setCorsHeader(c)
 	logger.ProcLog.Infoln("Put One Subscriber Data")
+	claims, ok := requireLogin(c)
+	if !ok {
+		return
+	}
 	var subsData SubsData
 	if err := c.ShouldBindJSON(&subsData); err != nil {
 		logger.ProcLog.Errorf("PutSubscriberByID err: %v", err)
@@ -1408,7 +1427,19 @@ func PutSubscriberByID(c *gin.Context) {
 		})
 		return
 	}
-	ueId := c.Param("ueId")
+	ueId, err := gpsiToSupi(c.Request.Context(), c.Param("ueId"))
+	if err != nil {
+		taErrorResponse(c, "", err)
+		return
+	}
+	if ueId == "" {
+		c.JSON(http.StatusNotFound, gin.H{"cause": "gpsi does not exists"})
+		return
+	}
+	exists, ok := maySeeSubscriber(c, claims, ueId)
+	if !ok {
+		return
+	}
 	servingPlmnId := c.Param("servingPlmnId")
 	// [MONGO REMOVED] duplicate GPSI check in MongoDB; provision.Put refuses a GPSI of
 	// another subscriber (400 "duplicate gpsi"), decisions D34.
@@ -1416,8 +1447,13 @@ func PutSubscriberByID(c *gin.Context) {
 	// if !validate(ueId, gpsi) { ... "duplicate gpsi" ... }
 
 	// The TA is the only store (decisions D37). PUT keeps the stored tenant ("" = no
-	// change), as the MongoDB PUT did (claims nil).
-	if err := TaSaveSubscriber(c.Request.Context(), ueId, servingPlmnId, &subsData, false, ""); err != nil {
+	// change), as the MongoDB PUT did (claims nil). A PUT that creates sets the creator's
+	// tenant, as POST does: without it only admins would see the new subscriber.
+	tenant := ""
+	if !exists {
+		tenant = tenantOf(claims)
+	}
+	if err = TaSaveSubscriber(c.Request.Context(), ueId, servingPlmnId, &subsData, false, tenant); err != nil {
 		taErrorResponse(c, ueId, err)
 		return
 	}
@@ -1434,6 +1470,10 @@ func PatchSubscriberByID(c *gin.Context) {
 	setCorsHeader(c)
 	logger.ProcLog.Infoln("Patch One Subscriber Data")
 
+	claims, ok := requireLogin(c)
+	if !ok {
+		return
+	}
 	var subsData SubsData
 	if err := c.ShouldBindJSON(&subsData); err != nil {
 		logger.ProcLog.Errorf("PatchSubscriberByID err: %v", err)
@@ -1456,6 +1496,14 @@ func PatchSubscriberByID(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{
 			"cause": "gpsi does not exists",
 		})
+		return
+	}
+	exists, ok := maySeeSubscriber(c, claims, supi)
+	if !ok {
+		return
+	}
+	if !exists {
+		c.JSON(http.StatusNotFound, gin.H{"cause": "subscriber not found"})
 		return
 	}
 	// The TA is the only store (decisions D37). It merges the body into the stored
@@ -1562,6 +1610,10 @@ func removeCdrFile(cdrFilePath string) {
 func DeleteSubscriberByID(c *gin.Context) {
 	setCorsHeader(c)
 	logger.ProcLog.Infoln("Delete One Subscriber Data")
+	claims, ok := requireLogin(c)
+	if !ok {
+		return
+	}
 	supi, err := gpsiToSupi(c.Request.Context(), c.Param("ueId"))
 	if err != nil {
 		taErrorResponse(c, "", err)
@@ -1575,6 +1627,9 @@ func DeleteSubscriberByID(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{
 			"cause": "supi does not exists",
 		})
+		return
+	}
+	if _, ok = maySeeSubscriber(c, claims, supi); !ok {
 		return
 	}
 	if err = TaDeleteSubscriber(c.Request.Context(), supi); err != nil {
@@ -1595,6 +1650,10 @@ func DeleteSubscriberByID(c *gin.Context) {
 func DeleteMultipleSubscribers(c *gin.Context) {
 	setCorsHeader(c)
 	logger.ProcLog.Infoln("Delete Multiple Subscribers")
+	claims, ok := requireLogin(c)
+	if !ok {
+		return
+	}
 	var subsDatas []*SubsListIE
 	if err := c.ShouldBindJSON(&subsDatas); err != nil {
 		logger.ProcLog.Errorf("DeleteMultipleSubscribers err: %+v", err)
@@ -1617,6 +1676,9 @@ func DeleteMultipleSubscribers(c *gin.Context) {
 		}
 		if supi == "" {
 			continue // a GPSI without a SUPI: nothing to delete
+		}
+		if _, ok = maySeeSubscriber(c, claims, supi); !ok {
+			return
 		}
 		if err = TaDeleteSubscriber(c.Request.Context(), supi); err != nil {
 			taErrorResponse(c, s.UeId, err)

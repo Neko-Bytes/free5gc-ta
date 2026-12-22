@@ -20,8 +20,11 @@ import (
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/policydata"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/provision"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/schema"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/tastore"
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/webconsole/backend/logger"
@@ -45,6 +48,19 @@ const (
 
 // msisdnPrefix starts a GPSI of the MSISDN kind (TS 29.571); alone it means "no GPSI".
 const msisdnPrefix = "msisdn-"
+
+// unreadablePlmn is the PLMN column of a subscriber whose data the core cannot read. The
+// row must exist: it is the operator's way to delete the subscriber.
+const unreadablePlmn = "unreadable"
+
+// errTaRecord: a TA record does not hold the JSON the webconsole expects.
+var errTaRecord = errors.New("unreadable TA record")
+
+// taUnreadable reports whether err concerns this one subscriber's data and not the TA: the
+// owner withdrew the core's link, or wrote its own format. Lists skip such a subscriber.
+func taUnreadable(err error) bool {
+	return errors.Is(err, taconn.ErrDenied) || errors.Is(err, tastore.ErrBadValue) || errors.Is(err, errTaRecord)
+}
 
 // ErrTaNotConnected means that the webconsole has no TA connection (yet).
 var ErrTaNotConnected = errors.New("trust anchor not connected")
@@ -301,6 +317,10 @@ func TaGetSubscriber(ctx context.Context, ueId, servingPlmnId string) (*SubsData
 		return nil
 	}
 
+	var auth models.AuthenticationSubscription
+	if rerr := read(taAuthColl, nil, &auth); rerr != nil {
+		return nil, rerr
+	}
 	var webAuthFound bool
 	if b, gerr := s.Get(ctx, taWebAuthColl, nil); gerr == nil {
 		if uerr := json.Unmarshal(b, &out.WebAuthenticationSubscription); uerr != nil {
@@ -312,11 +332,12 @@ func TaGetSubscriber(ctx context.Context, ueId, servingPlmnId string) (*SubsData
 	}
 	if !webAuthFound {
 		// Older data has only the 3GPP form: rebuild the UI form from it.
-		var auth models.AuthenticationSubscription
-		if rerr := read(taAuthColl, nil, &auth); rerr != nil {
-			return nil, rerr
-		}
 		out.WebAuthenticationSubscription = webAuthFromModel(auth)
+	} else if auth.SequenceNumber != nil && auth.SequenceNumber.Sqn != "" {
+		// UDR advances the SQN in authSubs only. The UI sends the whole form back on save, so
+		// the provisioned SQN of webAuth would reset it. (An authentication between load and
+		// save is still undone; the UE then resynchronises.)
+		out.WebAuthenticationSubscription.SequenceNumber = auth.SequenceNumber.Sqn
 	}
 
 	var smPolicy models.SmPolicyData
@@ -376,6 +397,49 @@ func tenantOf(claims map[string]interface{}) string {
 	return t
 }
 
+// requireLogin returns the claims of the request's login token, or answers 401.
+func requireLogin(c *gin.Context) (jwt.MapClaims, bool) {
+	claims, err := ParseJWT(c.GetHeader("Token"))
+	if err != nil {
+		logger.ProcLog.Warnf("%s: %v", c.FullPath(), err)
+		c.JSON(http.StatusUnauthorized, gin.H{"cause": "Illegal Token (Relogin required)!"})
+		return nil, false
+	}
+	return claims, true
+}
+
+// maySeeSubscriber checks the by-ID routes like taRowsForTenant checks the list: admins may
+// use every subscriber, others those of their tenant. If not ok, it has answered; a
+// subscriber of another tenant answers 404, like one that does not exist.
+func maySeeSubscriber(c *gin.Context, claims jwt.MapClaims, supi string) (exists, ok bool) {
+	p, err := trustAnchor()
+	if err != nil {
+		taErrorResponse(c, supi, err)
+		return false, false
+	}
+	s, err := p.Lookup(c.Request.Context(), supi)
+	if errors.Is(err, provision.ErrNotFound) {
+		return false, true
+	}
+	if err != nil {
+		taErrorResponse(c, supi, err)
+		return false, false
+	}
+	if claims["email"] == "admin" { // as CheckAuth; first, so that admins can delete an unreadable subscriber
+		return true, true
+	}
+	tenant, err := taTenantOf(c.Request.Context(), s)
+	if err != nil {
+		taErrorResponse(c, supi, err)
+		return true, false
+	}
+	if tenant == "" || tenant != tenantOf(claims) {
+		c.JSON(http.StatusNotFound, gin.H{"cause": "subscriber not found"})
+		return true, false
+	}
+	return true, true
+}
+
 type taTenant struct {
 	TenantId string `json:"tenantId"`
 }
@@ -411,28 +475,37 @@ func taListRows(ctx context.Context) ([]taRow, error) {
 	}
 	out := make([]taRow, 0, len(subs))
 	for _, s := range subs {
-		tenant, terr := taTenantOf(ctx, s)
-		if terr != nil {
-			return nil, terr
+		rows, tenant, rerr := taRowsOf(ctx, s)
+		if taUnreadable(rerr) {
+			logger.ProcLog.Warnf("[TA] subscriber list: owner %d: %v", s.Owner, rerr)
+			rows = []taRow{{SubsListIE{PlmnID: unreadablePlmn, UeId: s.SUPI}, tenant}}
+		} else if rerr != nil {
+			return nil, rerr
 		}
-		amByPlmn, eerr := s.Each(ctx, taAmDataColl)
-		if eerr != nil {
-			return nil, eerr
-		}
-		plmns := make([]string, 0, len(amByPlmn))
-		for plmn := range amByPlmn {
-			plmns = append(plmns, plmn)
-		}
-		sort.Strings(plmns)
-		for _, plmn := range plmns {
-			var am models.AccessAndMobilitySubscriptionData
-			if uerr := json.Unmarshal(amByPlmn[plmn], &am); uerr != nil {
-				return nil, fmt.Errorf("TA record amData %s (owner %d): %w", plmn, s.Owner, uerr)
-			}
-			out = append(out, taRow{SubsListIE{PlmnID: plmn, UeId: s.SUPI, Gpsi: getMsisdn(am.Gpsis)}, tenant})
-		}
+		out = append(out, rows...)
 	}
 	return out, nil
+}
+
+// taRowsOf returns the list rows of one subscriber. tenant is set also with an error, if
+// it could be read.
+func taRowsOf(ctx context.Context, s provision.Subscriber) (rows []taRow, tenant string, err error) {
+	tenant, err = taTenantOf(ctx, s)
+	if err != nil {
+		return nil, "", err
+	}
+	amByPlmn, err := s.Each(ctx, taAmDataColl)
+	if err != nil {
+		return nil, tenant, err
+	}
+	for _, plmn := range sortedKeys(amByPlmn) {
+		var am models.AccessAndMobilitySubscriptionData
+		if uerr := json.Unmarshal(amByPlmn[plmn], &am); uerr != nil {
+			return nil, tenant, fmt.Errorf("%w: amData %s (owner %d): %w", errTaRecord, plmn, s.Owner, uerr)
+		}
+		rows = append(rows, taRow{SubsListIE{PlmnID: plmn, UeId: s.SUPI, Gpsi: getMsisdn(am.Gpsis)}, tenant})
+	}
+	return rows, tenant, nil
 }
 
 func taTenantOf(ctx context.Context, s provision.Subscriber) (string, error) {
@@ -445,7 +518,7 @@ func taTenantOf(ctx context.Context, s provision.Subscriber) (string, error) {
 	}
 	var t taTenant
 	if err = json.Unmarshal(b, &t); err != nil {
-		return "", fmt.Errorf("TA record tenant (owner %d): %w", s.Owner, err)
+		return "", fmt.Errorf("%w: tenant (owner %d): %w", errTaRecord, s.Owner, err)
 	}
 	return t.TenantId, nil
 }
@@ -477,7 +550,8 @@ func TaSupiByGPSI(ctx context.Context, gpsi string) (string, error) {
 }
 
 // TaSmDataOfOthers returns the session management data of all subscribers except supi,
-// all PLMNs (the static IP check compares against them). It reads every subscriber.
+// all PLMNs (the static IP check compares against them). It reads every subscriber; one
+// with unreadable data is left out, so its static IPs are not compared.
 func TaSmDataOfOthers(ctx context.Context, supi string) ([]models.SessionManagementSubscriptionData, error) {
 	p, err := trustAnchor()
 	if err != nil {
@@ -492,29 +566,45 @@ func TaSmDataOfOthers(ctx context.Context, supi string) ([]models.SessionManagem
 		if s.SUPI == supi {
 			continue
 		}
-		amByPlmn, eerr := s.Each(ctx, taAmDataColl) // the subscriber's PLMNs
-		if eerr != nil {
-			return nil, eerr
+		sms, serr := taSmDataOf(ctx, s)
+		if taUnreadable(serr) {
+			logger.ProcLog.Warnf("[TA] static IP check without owner %d: %v", s.Owner, serr)
+			continue
 		}
-		for plmn := range amByPlmn {
-			items, ierr := s.Items(ctx, taSmDataColl, schema.Params{paramServingPlmn: plmn})
-			if ierr != nil {
-				return nil, ierr
+		if serr != nil {
+			return nil, serr
+		}
+		out = append(out, sms...)
+	}
+	return out, nil
+}
+
+// taSmDataOf returns the session management data of one subscriber, all PLMNs.
+func taSmDataOf(ctx context.Context, s provision.Subscriber) ([]models.SessionManagementSubscriptionData, error) {
+	amByPlmn, err := s.Each(ctx, taAmDataColl) // the subscriber's PLMNs
+	if err != nil {
+		return nil, err
+	}
+	var out []models.SessionManagementSubscriptionData
+	for plmn := range amByPlmn {
+		items, ierr := s.Items(ctx, taSmDataColl, schema.Params{paramServingPlmn: plmn})
+		if ierr != nil {
+			return nil, ierr
+		}
+		for _, b := range items {
+			var sm models.SessionManagementSubscriptionData
+			if uerr := json.Unmarshal(b, &sm); uerr != nil {
+				return nil, fmt.Errorf("%w: smData (owner %d): %w", errTaRecord, s.Owner, uerr)
 			}
-			for _, b := range items {
-				var sm models.SessionManagementSubscriptionData
-				if uerr := json.Unmarshal(b, &sm); uerr != nil {
-					return nil, fmt.Errorf("TA record smData (owner %d): %w", s.Owner, uerr)
-				}
-				out = append(out, sm)
-			}
+			out = append(out, sm)
 		}
 	}
 	return out, nil
 }
 
 // TaChargingDocs returns the provisioned charging data of all subscribers with the
-// given charging method, in the document shape the charging page got from MongoDB.
+// given charging method, in the document shape the charging page got from MongoDB. A
+// subscriber with unreadable data is left out.
 func TaChargingDocs(ctx context.Context, method string) ([]policydata.Doc, error) {
 	p, err := trustAnchor()
 	if err != nil {
@@ -527,13 +617,18 @@ func TaChargingDocs(ctx context.Context, method string) ([]policydata.Doc, error
 	out := make([]policydata.Doc, 0)
 	for _, s := range subs {
 		lists, eerr := s.Each(ctx, taChargingColl)
+		if taUnreadable(eerr) {
+			logger.ProcLog.Warnf("[TA] charging list without owner %d: %v", s.Owner, eerr)
+			continue
+		}
 		if eerr != nil {
 			return nil, eerr
 		}
 		for _, plmn := range sortedKeys(lists) {
 			docs, derr := policydata.Docs(policydata.Charging, s.SUPI, plmn, lists[plmn])
-			if derr != nil {
-				return nil, fmt.Errorf("owner %d: %w", s.Owner, derr)
+			if derr != nil { // the stored list is no list of charging data: only this subscriber's problem
+				logger.ProcLog.Warnf("[TA] charging list without owner %d, PLMN %s: %v", s.Owner, plmn, derr)
+				continue
 			}
 			out = append(out, policydata.Match(docs, map[string]string{"chargingMethod": method})...)
 		}

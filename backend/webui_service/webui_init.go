@@ -3,6 +3,7 @@ package webui_service
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -27,6 +28,10 @@ import (
 const (
 	CorsMaxAge            = 86400
 	ServerShutdownTimeout = 3 * time.Second
+	// ServerUndoTimeout is the extra time for requests that are canceled at shutdown: a
+	// half-created subscriber must remove its home DID (tasdk/provision). Both timeouts
+	// together stay below the 10 s that docker stop waits.
+	ServerUndoTimeout = 6 * time.Second
 )
 
 type WebuiApp struct {
@@ -35,6 +40,7 @@ type WebuiApp struct {
 
 	wg            *sync.WaitGroup
 	server        *http.Server
+	cancelReqs    context.CancelFunc // ends the context of all running requests
 	billingServer *billing.BillingDomain
 
 	// Trust anchor connection (trust_anchor.go).
@@ -180,9 +186,12 @@ func (a *WebuiApp) Start(tlsKeyLogPath string) {
 		addr = ":5000"
 	}
 
+	reqCtx, cancelReqs := context.WithCancel(context.Background())
+	a.cancelReqs = cancelReqs
 	a.server = &http.Server{
-		Addr:    addr,
-		Handler: router,
+		Addr:        addr,
+		Handler:     router,
+		BaseContext: func(net.Listener) context.Context { return reqCtx },
 	}
 	go func() {
 		logger.MainLog.Infof("Http server listening on %+v", addr)
@@ -205,10 +214,8 @@ func (a *WebuiApp) Terminate() {
 	if a.server != nil {
 		logger.MainLog.Infoln("stopping HTTP server")
 
-		ctx, cancel := context.WithTimeout(context.Background(), ServerShutdownTimeout)
-		defer cancel()
-		if err := a.server.Shutdown(ctx); err != nil {
-			logger.MainLog.Fatal("HTTP server forced to shutdown: ", err)
+		if err := stopServer(a.server, a.cancelReqs, ServerShutdownTimeout, ServerUndoTimeout); err != nil {
+			logger.MainLog.Errorf("HTTP server stopped with requests still running: %v", err)
 		}
 	}
 
@@ -228,4 +235,19 @@ func (a *WebuiApp) Terminate() {
 	}
 
 	logger.MainLog.Infoln("WebUI-AF Terminated")
+}
+
+// stopServer waits up to grace for the running requests, then cancels them and waits up to
+// undo for them to clean up. It never ends the process, so Terminate can go on.
+func stopServer(server *http.Server, cancelReqs context.CancelFunc, grace, undo time.Duration) error {
+	defer cancelReqs()
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	if err := server.Shutdown(ctx); err == nil {
+		return nil
+	}
+	cancelReqs()
+	ctx, cancel = context.WithTimeout(context.Background(), undo)
+	defer cancel()
+	return server.Shutdown(ctx)
 }
