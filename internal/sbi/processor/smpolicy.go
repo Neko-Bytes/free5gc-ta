@@ -231,14 +231,7 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 			MeteringMethod: models.MeteringMethod_VOLUME,
 		}
 
-		switch chargingInterface["chargingMethod"].(string) {
-		case "Online":
-			chgData.Online = true
-			chgData.Offline = false
-		case "Offline":
-			chgData.Online = false
-			chgData.Offline = true
-		}
+		setChargingMethod(chgData, chargingInterface)
 		util.SetPccRuleRelatedData(&decision, pcc, nil, nil, chgData, nil)
 
 		chargingInterface["ratingGroup"] = chgData.RatingGroup
@@ -258,7 +251,7 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 	logger.SmPolicyLog.Traceln("FlowRules for ueId:", ue.Supi, "snssai:", util.SnssaiModelsToHex(*request.SliceInfo))
 	for i, flowRule := range flowRulesInterface {
 		logger.SmPolicyLog.Tracef("flowRule %d: %s\n", i, openapi.MarshToJsonString(flowRule))
-		precedence := int32(flowRule["precedence"].(float64))
+		precedence := int32(numberIn(flowRule, "precedence"))
 		if val, ok := flowRule["filter"].(string); ok {
 			tokens := strings.Split(val, " ")
 
@@ -310,7 +303,7 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 			chargingInterface, err = tadata.ChargingData(taCtx, ue.Supi, snssaiHex, request.Dnn, val)
 			if err != nil {
 				logger.SmPolicyLog.Errorf("Fail to get charging data to mongoDB err: %+v", err)
-			} else {
+			} else if chargingInterface != nil { // nil: no charging data for this flow
 				rg, err1 := p.Context().RatingGroupIdGenerator.Allocate()
 				if err1 != nil {
 					logger.SmPolicyLog.Error("rating group allocate error")
@@ -326,14 +319,7 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 					MeteringMethod: models.MeteringMethod_VOLUME,
 				}
 
-				switch chargingInterface["chargingMethod"].(string) {
-				case "Online":
-					chgData.Online = true
-					chgData.Offline = false
-				case "Offline":
-					chgData.Online = false
-					chgData.Offline = true
-				}
+				setChargingMethod(chgData, chargingInterface)
 
 				if decision.ChgDecs == nil {
 					decision.ChgDecs = make(map[string]*models.ChargingData)
@@ -353,7 +339,7 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 				}
 				ue.RatingGroupData[smPolicyID] = append(ue.RatingGroupData[smPolicyID], chgData.RatingGroup)
 			}
-			qosRef := strconv.Itoa(int(flowRule["qosRef"].(float64)))
+			qosRef := strconv.Itoa(numberIn(flowRule, "qosRef"))
 			util.SetPccRuleRelatedByQosRef(&decision, pccRule, qosRef)
 			smPolicyData.PccRuleIdGenerator++
 		}
@@ -427,14 +413,7 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 					MeteringMethod: models.MeteringMethod_VOLUME,
 				}
 
-				switch chargingInterface["chargingMethod"].(string) {
-				case "Online":
-					chgData.Online = true
-					chgData.Offline = false
-				case "Offline":
-					chgData.Online = false
-					chgData.Offline = true
-				}
+				setChargingMethod(chgData, chargingInterface)
 
 				if decision.ChgDecs == nil {
 					decision.ChgDecs = make(map[string]*models.ChargingData)
@@ -491,11 +470,26 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 	c.JSON(http.StatusCreated, decision)
 }
 
+// numberIn returns a number of a provisioned document. A missing field is 0: records written
+// before the webconsole model dropped omitempty have no field for a zero.
+func numberIn(doc map[string]interface{}, field string) int {
+	v, _ := doc[field].(float64)
+	return int(v)
+}
+
+// setChargingMethod sets Online or Offline from the provisioned charging data. Without a
+// known chargingMethod both stay false.
+func setChargingMethod(chgData *models.ChargingData, doc map[string]interface{}) {
+	method, _ := doc["chargingMethod"].(string)
+	chgData.Online = method == "Online"
+	chgData.Offline = method == "Offline"
+}
+
 func newQosDataWithQosFlowMap(qosFlow map[string]interface{}) *models.QosData {
 	qosData := &models.QosData{
-		QosId:  strconv.Itoa(int(qosFlow["qosRef"].(float64))),
+		QosId:  strconv.Itoa(numberIn(qosFlow, "qosRef")),
 		Qnc:    false,
-		Var5qi: int32(qosFlow["5qi"].(float64)),
+		Var5qi: int32(numberIn(qosFlow, "5qi")),
 	}
 	if qosFlow["mbrUL"] != nil {
 		qosData.MaxbrUl = qosFlow["mbrUL"].(string)
