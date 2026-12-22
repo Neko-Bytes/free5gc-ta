@@ -525,4 +525,10 @@ func TestTAErrorDoesNotLeakTheSUPI(t *testing.T) {
 	if strings.Contains(pd.Detail, ue) {
 		t.Errorf("Detail contains the SUPI: %q", pd.Detail)
 	}
+	// Nor TA internals: the Detail goes to other NFs.
+	for _, internal := range []string{"owner=", "taconn", "tastore"} {
+		if strings.Contains(pd.Detail, internal) {
+			t.Errorf("Detail contains TA internals (%s): %q", internal, pd.Detail)
+		}
+	}
 }

@@ -208,8 +208,9 @@ func Problem(err error) *models.ProblemDetails {
 		return util.ProblemDetailsModifyNotAllowed("")
 	default:
 		// TA down, access denied, unknown collection, bad data: our fault, not the client's.
+		// The full text (owner IDs, keys, the core's DID) goes to our log only.
 		logger.DataRepoLog.Errorf("[tasdkdb] %v", err)
-		return util.ProblemDetailsSystemFailure(err.Error())
+		return util.ProblemDetailsSystemFailure("data repository error, see the UDR log")
 	}
 }
 
