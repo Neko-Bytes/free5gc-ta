@@ -48,9 +48,9 @@ mounts silently point to free5gc-compose's own files.
 
 ## Start
 
-Short way, in `free5gc/docker`: `make up` starts the TA lab and the core, `make down` stops both and keeps
-all data, `make clean` also drops MongoDB and our images. `make ue SUPI=imsi-...` connects a UE. No target
-deletes the TA's data. The same by hand:
+Short way, in `free5gc/docker`: `make up`, `make down`, `make ue IMSI=...`; plain `make` lists all commands.
+`make clean` deletes the core and its MongoDB data, never the TA's data. With `make` the start banner shows
+`dev` instead of a commit. The same by hand:
 
 ```
 cd ~/dfki/trust-anchor/deploy/tandem-lab-operator

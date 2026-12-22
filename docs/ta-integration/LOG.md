@@ -642,8 +642,6 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
 
 ## 2026-12-22 — `docker/Makefile` for the container lab
 
-- Targets for both labs (`up`, `down`, `restart`, `status`, `logs`, `clean`) and for UEs (`ue`, `ue-log`,
-  `ue-stop`). `up` stops before the core if `taDid` in a config is not the running TA's DID (`ta-check`).
+- Nine commands for both labs and the UEs; plain `make` lists them. None deletes the TA's data.
 - Run: `up` (UDR, PCF, webui connected to the TA; first lab start with the D45 fixes), `status`, `logs`,
-  `ta-check` (also with a wrong `taDid`), `ue` with an unknown SUPI (rejected), `ue-stop`. Dry run only:
-  `down`, `restart`, `clean`.
+  `ta-logs`, `ue` with an unknown IMSI (rejected), `ue-stop`. Dry run only: `down`, `restart`, `clean`.
