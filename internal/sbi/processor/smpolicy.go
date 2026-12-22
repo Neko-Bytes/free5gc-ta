@@ -1,7 +1,9 @@
 package processor
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -104,6 +106,21 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 		c.JSON(int(problemDetail.Status), problemDetail)
 		return
 	}
+	// Before any state changes: a session must not start without its charging, QoS or flow rules
+	// because the trust anchor failed (decisions D47).
+	provisioned, err := readProvisioned(c.Request.Context(), ue.Supi,
+		util.SnssaiModelsToHex(*request.SliceInfo), request.Dnn)
+	if err != nil {
+		logger.SmPolicyLog.Errorf("SM policy create rejected, trust anchor read failed: %+v", err)
+		problemDetail := models.ProblemDetails{
+			Status: http.StatusInternalServerError,
+			Cause:  "SYSTEM_FAILURE",
+			Detail: "Can't read the provisioned policy data",
+		}
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetail.Cause)
+		c.JSON(int(problemDetail.Status), problemDetail)
+		return
+	}
 	// TODO: check service restrict
 	if ue.Gpsi == "" {
 		ue.Gpsi = request.Gpsi
@@ -178,15 +195,9 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 	// the trust anchor (decisions D36). Was:
 	// filter := bson.M{"ueId": ue.Supi, "snssai": util.SnssaiModelsToHex(*request.SliceInfo), "dnn": request.Dnn}
 	// qosFlowInterface, err := mongoapi.RestfulAPIGetMany(qosFlowDataColl, filter, queryStrength)
-	taCtx := c.Request.Context()
-	snssaiHex := util.SnssaiModelsToHex(*request.SliceInfo)
-	qosFlowInterface, err := tadata.QosFlows(taCtx, ue.Supi, snssaiHex, request.Dnn)
-	if err != nil {
-		logger.SmPolicyLog.Errorf("createSMPolicyProcedure error: %+v", err)
-	}
 
 	// get qos flows from databases
-	for _, qosFlow := range qosFlowInterface {
+	for _, qosFlow := range provisioned.qosFlows {
 		qosData := newQosDataWithQosFlowMap(qosFlow)
 		if decision.QosDecs == nil {
 			decision.QosDecs = make(map[string]*models.QosData)
@@ -196,10 +207,6 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 
 	// get flow rules from databases
 	// [MONGO REMOVED] flowRulesInterface, err := mongoapi.RestfulAPIGetMany(flowRuleDataColl, filter, queryStrength)
-	flowRulesInterface, err := tadata.FlowRules(taCtx, ue.Supi, snssaiHex, request.Dnn)
-	if err != nil {
-		logger.SmPolicyLog.Errorf("createSMPolicyProcedure error: %+v", err)
-	}
 
 	pcc := util.CreateDefaultPccRules(smPolicyData.PccRuleIdGenerator)
 	smPolicyData.PccRuleIdGenerator++
@@ -209,13 +216,8 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 	// filterCharging := bson.M{"ueId": ue.Supi, "snssai": util.SnssaiModelsToHex(*request.SliceInfo),
 	// 	"dnn": "", "filter": ""}
 	// chargingInterface, err := mongoapi.RestfulAPIGetOne(chargingDataColl, filterCharging, queryStrength)
-	chargingInterface, err := tadata.ChargingData(taCtx, ue.Supi, snssaiHex, "", "")
-
-	if err != nil {
-		logger.SmPolicyLog.Errorf("Fail to get charging data to mongoDB err: %+v", err)
-		logger.SmPolicyLog.Errorf("chargingInterface %+v", chargingInterface)
-		util.SetPccRuleRelatedData(&decision, pcc, nil, nil, nil, nil)
-	} else if chargingInterface != nil {
+	chargingInterface := maps.Clone(provisioned.sliceCharging)
+	if chargingInterface != nil {
 		rg, err1 := p.Context().RatingGroupIdGenerator.Allocate()
 		if err1 != nil {
 			logger.SmPolicyLog.Error("rating group allocate error")
@@ -249,7 +251,7 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 	}
 
 	logger.SmPolicyLog.Traceln("FlowRules for ueId:", ue.Supi, "snssai:", util.SnssaiModelsToHex(*request.SliceInfo))
-	for i, flowRule := range flowRulesInterface {
+	for i, flowRule := range provisioned.flowRules {
 		logger.SmPolicyLog.Tracef("flowRule %d: %s\n", i, openapi.MarshToJsonString(flowRule))
 		precedence := int32(numberIn(flowRule, "precedence"))
 		if val, ok := flowRule["filter"].(string); ok {
@@ -299,11 +301,8 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 			// filterCharging := bson.M{"ueId": ue.Supi, "snssai": util.SnssaiModelsToHex(*request.SliceInfo),
 			// 	"dnn": request.Dnn, "filter": val}
 			// chargingInterface, err = mongoapi.RestfulAPIGetOne(chargingDataColl, filterCharging, 2)
-			var chargingInterface map[string]interface{}
-			chargingInterface, err = tadata.ChargingData(taCtx, ue.Supi, snssaiHex, request.Dnn, val)
-			if err != nil {
-				logger.SmPolicyLog.Errorf("Fail to get charging data to mongoDB err: %+v", err)
-			} else if chargingInterface != nil { // nil: no charging data for this flow
+			chargingInterface := provisioned.flowCharging[i]
+			if chargingInterface != nil { // nil: no charging data for this flow
 				rg, err1 := p.Context().RatingGroupIdGenerator.Allocate()
 				if err1 != nil {
 					logger.SmPolicyLog.Error("rating group allocate error")
@@ -375,29 +374,20 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 
 	udrClient := util.GetNudrClient(udrUri)
 	// var resp *http.Response
-	resp, err := udrClient.InfluenceDataStoreApi.
-		ReadInfluenceData(ctx, &reqParam)
-	trafficInfluDatas := resp.TrafficInfluData
-	if err != nil || resp == nil {
-		logger.SmPolicyLog.Warnf("Error response from UDR Application Data Influence Data Get")
-	}
+	trafficInfluDatas := readInfluenceData(ctx, udrClient, &reqParam)
 	logger.SmPolicyLog.Infof("Matched [%d] trafficInfluDatas from UDR", len(trafficInfluDatas))
 	if len(trafficInfluDatas) != 0 {
 		// UE identity in UDR appData and apply appData to sm poliocy
 		var precedence int32 = 23
 		for _, tiData := range trafficInfluDatas {
 			var chgData *models.ChargingData
-			var chargingInterface map[string]interface{}
 
 			// [MONGO REMOVED] slice-level charging data from the TA (decisions D36). Was:
 			// filterCharging := bson.M{"ueId": ue.Supi, "snssai": util.SnssaiModelsToHex(*request.SliceInfo),
 			// 	"dnn": "", "filter": ""}
 			// chargingInterface, err = mongoapi.RestfulAPIGetOne(chargingDataColl, filterCharging, queryStrength)
-			chargingInterface, err = tadata.ChargingData(taCtx, ue.Supi, snssaiHex, "", "")
-			if err != nil {
-				logger.SmPolicyLog.Errorf("Fail to get charging data to mongoDB err: %+v", err)
-				chgData = nil
-			} else if chargingInterface != nil {
+			chargingInterface := maps.Clone(provisioned.sliceCharging) // gets its own ratingGroup below
+			if chargingInterface != nil {
 				rg, err1 := p.Context().RatingGroupIdGenerator.Allocate()
 				if err1 != nil {
 					logger.SmPolicyLog.Error("rating group allocate error")
@@ -468,6 +458,52 @@ func (p *Processor) HandleCreateSmPolicyRequest(
 	c.Header("Location", locationHeader)
 	logger.SmPolicyLog.Tracef("SMPolicy PduSessionId[%d] Create", request.PduSessionId)
 	c.JSON(http.StatusCreated, decision)
+}
+
+// provisionedData is what the operator provisioned for one slice and DNN of a subscriber.
+type provisionedData struct {
+	qosFlows      []map[string]interface{}
+	flowRules     []map[string]interface{}
+	sliceCharging map[string]interface{}   // nil: none
+	flowCharging  []map[string]interface{} // for flowRules[i]; nil: none
+}
+
+// readProvisioned reads the subscriber's policy data from the trust anchor. Data that does not
+// exist is no error.
+func readProvisioned(ctx context.Context, supi, snssaiHex, dnn string) (d provisionedData, err error) {
+	if d.qosFlows, err = tadata.QosFlows(ctx, supi, snssaiHex, dnn); err != nil {
+		return d, err
+	}
+	if d.flowRules, err = tadata.FlowRules(ctx, supi, snssaiHex, dnn); err != nil {
+		return d, err
+	}
+	if d.sliceCharging, err = tadata.ChargingData(ctx, supi, snssaiHex, "", ""); err != nil {
+		return d, err
+	}
+	d.flowCharging = make([]map[string]interface{}, len(d.flowRules))
+	for i, rule := range d.flowRules {
+		filter, ok := rule["filter"].(string)
+		if !ok {
+			continue // the handler skips a rule without a filter
+		}
+		if d.flowCharging[i], err = tadata.ChargingData(ctx, supi, snssaiHex, dnn, filter); err != nil {
+			return d, err
+		}
+	}
+	return d, nil
+}
+
+// readInfluenceData asks UDR for traffic influence data. A failure is only logged: the session
+// then starts without traffic influence. The client's response is nil with an error.
+func readInfluenceData(ctx context.Context, client *DataRepository.APIClient,
+	req *DataRepository.ReadInfluenceDataRequest,
+) []models.TrafficInfluData {
+	resp, err := client.InfluenceDataStoreApi.ReadInfluenceData(ctx, req)
+	if err != nil || resp == nil {
+		logger.SmPolicyLog.Warnf("Error response from UDR Application Data Influence Data Get: %v", err)
+		return nil
+	}
+	return resp.TrafficInfluData
 }
 
 // numberIn returns a number of a provisioned document. A missing field is 0: records written

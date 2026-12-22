@@ -118,14 +118,7 @@ func (p *Processor) HandleInfluenceDataUpdateNotify(
 					MeteringMethod: models.MeteringMethod_VOLUME,
 				}
 
-				switch chargingInterface["chargingMethod"].(string) {
-				case "Online":
-					chgData.Online = true
-					chgData.Offline = false
-				case "Offline":
-					chgData.Online = false
-					chgData.Offline = true
-				}
+				setChargingMethod(chgData, chargingInterface)
 
 				if decision.ChgDecs == nil {
 					decision.ChgDecs = make(map[string]*models.ChargingData)

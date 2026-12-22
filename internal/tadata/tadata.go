@@ -61,6 +61,15 @@ func Connect(ctx context.Context, cfg Config, onRetry func(attempt int, err erro
 	return nil
 }
 
+// SetReader sets the reader without a connection (tests of other packages). nil disconnects.
+func SetReader(r *policydata.Reader) {
+	if r == nil {
+		current.Store(nil)
+		return
+	}
+	current.Store(&state{reader: r})
+}
+
 // Close releases the TA connection. Later reads fail with ErrNotConnected.
 func Close() error {
 	s := current.Swap(nil)
