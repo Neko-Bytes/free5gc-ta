@@ -58,7 +58,11 @@ func (p *Processor) ParseSnssaisFromQueryParam(snssaiStr string) []models.Snssai
 
 func (p *Processor) BuildSnssaiMatchList(snssais []models.Snssai) (matchList []bson.M) {
 	for _, v := range snssais {
-		matchList = append(matchList, bson.M{"snssai.sst": v.Sst, "snssai.sd": v.Sd})
+		match := bson.M{"snssai.sst": v.Sst, "snssai.sd": v.Sd}
+		if v.Sd == "" {
+			match["snssai.sd"] = bson.M{"$exists": false} // a slice without SD is stored without the field
+		}
+		matchList = append(matchList, match)
 	}
 	return
 }
