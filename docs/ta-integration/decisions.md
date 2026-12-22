@@ -297,3 +297,13 @@ and TANDEM's `taclient` does the same (`ErrRevoked`). We do not guess "revoked" 
 that would be a heuristic on transport errors. Open question for the TA team: should the TA send a TLS
 alert (or another signal) when it rejects a certificate at the handshake, so clients can tell a revoked
 key from a TA that is down?
+
+**D45. Code-review findings of 2026-12-20, fixed against the TA's rules (2026-12-22).**
+A `/code-review` of tasdk against the TA found eight issues; each was checked in the code of both sides first.
+- `tastore.List` took the TA's empty answer without a read link (`get_category`) as "no records". After a
+  UE lowers its trust, PCF would get empty rule lists and UDR would answer 200 with nothing. Now an empty
+  answer gets a probe `Read` of the TA's category key `"\x00"` (D43): the TA refuses it without a link
+  (PERMISSION_DENIED), so `List` fails with `ErrDenied` like `Get`. With a link the list is never empty, so
+  the probe runs only for empty answers. `provision.apply` waits for the admin link before it lists, as it
+  already did before it writes.
+

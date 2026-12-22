@@ -72,6 +72,18 @@ func (t *testTA) Write(ctx context.Context, l taconn.Location, value []byte) err
 	return t.MemBackend.Write(ctx, l, value)
 }
 
+// Read is refused like Write until the link is there, as at the TA.
+func (t *testTA) Read(ctx context.Context, l taconn.Location) ([]byte, error) {
+	t.mu.Lock()
+	if l.Owner != coreOwner && t.denied[l.Owner] < t.denyFirst {
+		t.denied[l.Owner]++
+		t.mu.Unlock()
+		return nil, fmt.Errorf("fake: %w", taconn.ErrDenied)
+	}
+	t.mu.Unlock()
+	return t.MemBackend.Read(ctx, l)
+}
+
 func (t *testTA) order() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -151,6 +163,16 @@ func TestCreateWaitsForAdminLink(t *testing.T) {
 	ta.denyFirst = 3 // the first 3 writes to the new owner are refused
 	if _, err := p.Create(context.Background(), supi, sample()); err != nil {
 		t.Fatalf("Create should retry refused writes: %v", err)
+	}
+}
+
+// An empty item set writes nothing, so only its List meets the missing link.
+func TestCreateWaitsForTheLinkBeforeListing(t *testing.T) {
+	p, ta, _ := newTest(t)
+	ta.denyFirst = 3
+	d := Data{Sets: []ItemSet{{Coll: smColl, Params: schema.Params{"servingPlmnId": plmn}, Items: map[string][]byte{}}}}
+	if _, err := p.Create(context.Background(), supi, d); err != nil {
+		t.Fatalf("Create should wait for the link before it lists: %v", err)
 	}
 }
 

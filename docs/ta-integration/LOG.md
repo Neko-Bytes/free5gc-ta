@@ -620,3 +620,10 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
 - Docs: stale legacy wording fixed in `PLAN.md` (history note), `go-concepts.md`, `tasdk.md` (startup
   check is `add_owner`); `notes/trust-anchor.md` sections 8-9 and `notes/tandem.md` table rewritten.
 - Not tested: revoking `#pcf` or `#webconsole`; a revocation the DID service cannot report to the TA (T + A).
+
+## 2026-12-22 — Code-review findings fixed (D45)
+
+- `tastore.List`: no read link = `ErrDenied` (probe `Read` of `"\x00"` on an empty answer); `MemBackend.Unlink`;
+  `provision.apply` waits for the link before it lists (`untilLinked`, shared with `put`). Tests: `TestList`
+  (linked empty, unlinked), `TestCreateWaitsForTheLinkBeforeListing` (fails without the retry).
+

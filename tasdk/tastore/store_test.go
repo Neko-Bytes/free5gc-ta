@@ -125,6 +125,15 @@ func TestList(t *testing.T) {
 	if len(got) != 1 || string(got["smData_20893"]) != `{"a":1}` {
 		t.Errorf("List = %v, want smData_20893 only", stringMap(got))
 	}
+
+	// The TA lists a category without a link as empty; List must not take that as "no records".
+	if got, err := s.List(ctx, 8, 0x03, ""); err != nil || len(got) != 0 {
+		t.Errorf("List of a linked empty category = %v, %v; want empty, no error", stringMap(got), err)
+	}
+	b.Unlink(7, 0x03)
+	if got, err := s.List(ctx, 7, 0x03, ""); !errors.Is(err, taconn.ErrDenied) {
+		t.Errorf("List without a link = %v, %v; want ErrDenied", stringMap(got), err)
+	}
 }
 
 // Fifty goroutines each add 1. Without the per-key lock some increments would be lost.

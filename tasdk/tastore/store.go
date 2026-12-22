@@ -122,9 +122,16 @@ func (s *Store) Delete(ctx context.Context, k Key) (existed bool, err error) {
 }
 
 // List returns the records of one category whose key starts with prefix ("" = all),
-// as key -> JSON data. Deleted records are left out.
+// as key -> JSON data. Deleted records are left out. Without a read link the error
+// wraps taconn.ErrDenied, as for Get.
 func (s *Store) List(ctx context.Context, owner uint64, category byte, prefix string) (map[string][]byte, error) {
 	entries, err := s.b.ListCategory(ctx, owner, category)
+	if err == nil && len(entries) == 0 {
+		// The TA answers get_category without a link with an empty list, not an error.
+		// A read does fail then. With a link the list is never empty in a category the
+		// TA created (it holds taCategoryKey, D43), so this costs a call only when empty.
+		_, err = s.b.Read(ctx, taconn.Location{Owner: owner, Category: category, Key: taCategoryKey})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("tastore list owner=%d cat=%#02x: %w", owner, category, err)
 	}

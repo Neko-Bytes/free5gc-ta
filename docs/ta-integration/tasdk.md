@@ -68,6 +68,10 @@ Read the packages from the bottom up, in this order.
     pre-tasdk forms (raw JSON, `""`, `{"del":true}` tombstones) were dropped in PLAN.md 9.8.
   - Errors from the TA are passed on, never turned into `ErrNotFound`.
   - `List` never returns the key `"\x00"`: the TA writes it into every category it creates (D43).
+  - `List` without a read link fails with `ErrDenied`, like `Get`. Why: the TA's `get_category` answers
+    an empty list then, not an error (`trust-anchor/src/state/mod.rs`, `get_category`). So an empty
+    answer gets one probe `Read` of `"\x00"`, which the TA refuses without a link (D45). `MemBackend.Unlink`
+    models a missing link in tests.
   - `Update` holds a lock for that one key during read-modify-write (`internal/keylock`). Limit: only inside one process.
   - Nothing is written when nothing changes (every TA write stays in the audit log forever):
     `Delete` of a missing record; `Put`/`Update` with data JSON-equal to the stored record of the same

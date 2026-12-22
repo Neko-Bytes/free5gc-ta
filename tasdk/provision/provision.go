@@ -568,7 +568,11 @@ func (p *Provisioner) apply(ctx context.Context, owner uint64, pl plan, linkUnti
 			}
 			keep[w.name] = true
 		}
-		existing, err := p.store.List(ctx, owner, s.cat, s.prefix)
+		var existing map[string][]byte
+		err := p.untilLinked(ctx, linkUntil, func() (err error) {
+			existing, err = p.store.List(ctx, owner, s.cat, s.prefix)
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -586,8 +590,17 @@ func (p *Provisioner) apply(ctx context.Context, owner uint64, pl plan, linkUnti
 
 func (p *Provisioner) put(ctx context.Context, owner uint64, w write, linkUntil time.Time) error {
 	k := tastore.Key{Owner: owner, Category: w.cat, Name: w.name}
-	for {
+	return p.untilLinked(ctx, linkUntil, func() error {
 		_, err := p.store.Put(ctx, k, w.typ, w.data)
+		return err
+	})
+}
+
+// untilLinked runs call again while it fails with ErrDenied, until linkUntil: the TA's
+// Link Manager links the core to a new owner's categories shortly after add_owner.
+func (p *Provisioner) untilLinked(ctx context.Context, linkUntil time.Time, call func() error) error {
+	for {
+		err := call()
 		if err == nil || !errors.Is(err, taconn.ErrDenied) || time.Now().After(linkUntil) {
 			return err
 		}
