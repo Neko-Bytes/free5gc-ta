@@ -136,6 +136,36 @@ func TestList(t *testing.T) {
 	}
 }
 
+func TestClear(t *testing.T) {
+	s, b := newTestStore()
+	ctx := context.Background()
+	if _, err := s.Put(ctx, Key{Owner: 7, Category: 0x03, Name: "auth"}, "x", []byte(`{"k":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	b.SetRaw(taconn.Location{Owner: 7, Category: 0x03, Key: "foreign"}, []byte("not an envelope"))
+	b.SetRaw(taconn.Location{Owner: 7, Category: 0x03, Key: "gone"}, []byte{})
+	b.SetRaw(taconn.Location{Owner: 7, Category: 0x03, Key: "\x00"}, []byte{0})
+	before := b.Writes()
+
+	n, err := s.Clear(ctx, 7, 0x03)
+	if err != nil || n != 2 {
+		t.Fatalf("Clear = %d, %v; want 2 (auth, foreign), nil", n, err)
+	}
+	if w := b.Writes() - before; w != 2 {
+		t.Errorf("Clear wrote %d values, want 2: an empty key is not written again", w)
+	}
+	if raw, _ := b.Read(ctx, taconn.Location{Owner: 7, Category: 0x03, Key: "\x00"}); len(raw) != 1 {
+		t.Errorf("the TA's category key was changed: %q", raw)
+	}
+	if left, err := s.List(ctx, 7, 0x03, ""); err != nil || len(left) != 0 {
+		t.Errorf("after Clear List = %v, %v; want empty", stringMap(left), err)
+	}
+	b.Unlink(7, 0x03)
+	if _, err := s.Clear(ctx, 7, 0x03); !errors.Is(err, taconn.ErrDenied) {
+		t.Errorf("Clear without a link error = %v, want ErrDenied", err)
+	}
+}
+
 // Fifty goroutines each add 1. Without the per-key lock some increments would be lost.
 // Run with -race to also check for data races.
 func TestUpdateIsSerializedPerKey(t *testing.T) {

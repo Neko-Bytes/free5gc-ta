@@ -59,7 +59,8 @@ Read the packages from the bottom up, in this order.
 
 - **Job:** give the TA's bytes a meaning: records, "not found", deletion, safe updates.
 - **Main parts:**
-  - `Store` with `Get`, `Put` (returns *created*), `Delete` (returns *existed*), `List(prefix)`, `Update`.
+  - `Store` with `Get`, `Put` (returns *created*), `Delete` (returns *existed*), `List(prefix)`, `Update`,
+    `Clear` (empties every value of a category, also values that are no envelope; for subscriber delete).
   - `Backend` interface below it: the real `*taconn.Conn` or the fake `*MemBackend`.
   - The envelope: `{"tasdk":1,"t":type,"d":data}`. A deleted record is an empty value (D42).
 - **Important rules:**
@@ -133,7 +134,8 @@ Read the packages from the bottom up, in this order.
 - **Main parts:**
   - `Create(supi, Data)`: fails with `ErrExists` if the SUPI is in the phonebook.
   - `Put(supi, Data)`: replaces the named records and item sets; creates the subscriber if missing.
-  - `Delete(supi)`: clears categories 3 and 4 of the owner (empty values, D42), retires the home DID,
+  - `Delete(supi)`: clears categories 3 and 4 of the owner (`tastore.Clear`: every value, also ones tasdk
+    did not write; empty values, D42; a category without link is skipped, D45), retires the home DID,
     then removes the phonebook entry.
   - `Lookup`, `List`, and on a `Subscriber`: `Get(coll, params)`, `Items(coll, params)`.
   - `Data` = `Records` (one value each) + `Sets` (all items of a list, e.g. all slices).

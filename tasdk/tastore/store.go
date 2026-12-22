@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/internal/keylock"
@@ -125,19 +127,13 @@ func (s *Store) Delete(ctx context.Context, k Key) (existed bool, err error) {
 // as key -> JSON data. Deleted records are left out. Without a read link the error
 // wraps taconn.ErrDenied, as for Get.
 func (s *Store) List(ctx context.Context, owner uint64, category byte, prefix string) (map[string][]byte, error) {
-	entries, err := s.b.ListCategory(ctx, owner, category)
-	if err == nil && len(entries) == 0 {
-		// The TA answers get_category without a link with an empty list, not an error.
-		// A read does fail then. With a link the list is never empty in a category the
-		// TA created (it holds taCategoryKey, D43), so this costs a call only when empty.
-		_, err = s.b.Read(ctx, taconn.Location{Owner: owner, Category: category, Key: taCategoryKey})
-	}
+	entries, err := s.listRaw(ctx, owner, category)
 	if err != nil {
 		return nil, fmt.Errorf("tastore list owner=%d cat=%#02x: %w", owner, category, err)
 	}
 	out := make(map[string][]byte)
 	for name, raw := range entries {
-		if name == taCategoryKey || !strings.HasPrefix(name, prefix) {
+		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
 		data, err := decode(raw)
@@ -150,6 +146,47 @@ func (s *Store) List(ctx context.Context, owner uint64, category byte, prefix st
 		out[name] = data
 	}
 	return out, nil
+}
+
+// Clear deletes every value of one category, also values that are no tasdk envelope
+// (e.g. written by a UE that took over its owner): it writes an empty value to each key
+// that has a value, without decoding it. It returns how many keys it emptied.
+func (s *Store) Clear(ctx context.Context, owner uint64, category byte) (int, error) {
+	entries, err := s.listRaw(ctx, owner, category)
+	if err != nil {
+		return 0, fmt.Errorf("tastore clear owner=%d cat=%#02x: %w", owner, category, err)
+	}
+	n := 0
+	for _, name := range slices.Sorted(maps.Keys(entries)) {
+		if len(entries[name]) == 0 {
+			continue // already deleted: every write is a permanent audit-log entry
+		}
+		k := Key{Owner: owner, Category: category, Name: name}
+		unlock := s.locks.Lock(k)
+		err := s.b.Write(ctx, k.location(), []byte{})
+		unlock()
+		if err != nil {
+			return n, fmt.Errorf("tastore clear %s: %w", k, err)
+		}
+		n++
+	}
+	return n, nil
+}
+
+// listRaw returns the raw values of one category without taCategoryKey (D43). Without a
+// read link it fails with ErrDenied: the TA answers get_category then with an empty
+// list, not an error, but refuses a read. With a link the list is never empty in a
+// category the TA created (it holds taCategoryKey), so the probe runs only when empty.
+func (s *Store) listRaw(ctx context.Context, owner uint64, category byte) (map[string][]byte, error) {
+	entries, err := s.b.ListCategory(ctx, owner, category)
+	if err == nil && len(entries) == 0 {
+		_, err = s.b.Read(ctx, taconn.Location{Owner: owner, Category: category, Key: taCategoryKey})
+	}
+	if err != nil {
+		return nil, err
+	}
+	delete(entries, taCategoryKey)
+	return entries, nil
 }
 
 // UpdateFunc gets the current JSON data (nil if the record does not exist) and returns

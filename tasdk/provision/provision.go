@@ -403,16 +403,18 @@ func (p *Provisioner) Delete(ctx context.Context, supi string) (existed bool, er
 			return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
 		}
 	}
+	// Every value, also ones tasdk did not write (a UE that took over its owner may write
+	// its own), as the TA documents a delete (D42).
 	for _, cat := range schema.SubscriberCategories() {
-		records, err := p.store.List(ctx, s.Owner, cat, "")
+		_, err := p.store.Clear(ctx, s.Owner, cat)
+		if errors.Is(err, taconn.ErrDenied) {
+			// The owner withdrew the core's link: the core can neither read nor empty these
+			// values, they are the owner's now. Retire and phonebook below still end the
+			// subscription.
+			continue
+		}
 		if err != nil {
 			return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
-		}
-		for _, name := range sortedKeys(records) {
-			k := tastore.Key{Owner: s.Owner, Category: cat, Name: name}
-			if _, err := p.store.Delete(ctx, k); err != nil {
-				return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
-			}
 		}
 	}
 	// From now on nobody can act as the owner (also not a UE that took it over).

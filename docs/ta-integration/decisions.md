@@ -306,4 +306,9 @@ A `/code-review` of tasdk against the TA found eight issues; each was checked in
   (PERMISSION_DENIED), so `List` fails with `ErrDenied` like `Get`. With a link the list is never empty, so
   the probe runs only for empty answers. `provision.apply` waits for the admin link before it lists, as it
   already did before it writes.
+- `provision.Delete` decoded every value, so one value tasdk did not write (e.g. from a UE that took over
+  its owner) stopped the whole delete. Now `tastore.Clear` empties every key with a value without decoding
+  it, as the TA documents a delete. A category the core has no link to any more is skipped: the core can
+  neither read nor empty it, the values are the owner's. The home DID and the phonebook entry are still
+  removed, so the subscription ends.
 

@@ -626,4 +626,6 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
 - `tastore.List`: no read link = `ErrDenied` (probe `Read` of `"\x00"` on an empty answer); `MemBackend.Unlink`;
   `provision.apply` waits for the link before it lists (`untilLinked`, shared with `put`). Tests: `TestList`
   (linked empty, unlinked), `TestCreateWaitsForTheLinkBeforeListing` (fails without the retry).
+- `tastore.Clear` (raw, no decode, skips empty keys and `"\x00"`); `provision.Delete` uses it and skips
+  categories without a link. Tests: `TestClear`, `TestDeleteValuesTasdkDidNotWrite` (2 cases).
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -318,6 +319,48 @@ func TestDeleteClearsDataThenPhonebook(t *testing.T) {
 	existed, err = p.Delete(ctx, supi)
 	if err != nil || existed {
 		t.Fatalf("second Delete = (%v, %v), want (false, nil)", existed, err)
+	}
+}
+
+func TestDeleteValuesTasdkDidNotWrite(t *testing.T) {
+	tests := map[string]struct {
+		unlink      bool // the owner withdrew the core's link to the category
+		wantEmptied bool
+	}{
+		// A UE that took over its owner may write its own format into its categories.
+		"foreign value is emptied": {wantEmptied: true},
+		// The core can neither read nor empty it; Delete still ends the subscription.
+		"category without link is skipped": {unlink: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			p, ta, _ := newTest(t)
+			ctx := context.Background()
+			s, err := p.Create(ctx, supi, sample())
+			if err != nil {
+				t.Fatal(err)
+			}
+			foreign := taconn.Location{Owner: s.Owner, Category: schema.CatPolicyData, Key: "ue-own"}
+			ta.SetRaw(foreign, []byte("ue-data"))
+			if tc.unlink {
+				ta.Unlink(s.Owner, schema.CatPolicyData)
+			}
+
+			if existed, err := p.Delete(ctx, supi); err != nil || !existed {
+				t.Fatalf("Delete = (%v, %v), want (true, nil)", existed, err)
+			}
+			if _, err := p.Lookup(ctx, supi); !errors.Is(err, ErrNotFound) {
+				t.Errorf("Lookup after Delete error = %v, want ErrNotFound", err)
+			}
+			order := ta.order()
+			if got := order[len(order)-2]; got != "retire "+homeDIDOf(s.Owner) {
+				t.Errorf("step before the phonebook = %s, want the retired home DID", got)
+			}
+			emptied := slices.Contains(order, fmt.Sprintf("%d/%#02x/ue-own", s.Owner, schema.CatPolicyData))
+			if emptied != tc.wantEmptied {
+				t.Errorf("foreign value emptied = %v, want %v (writes: %v)", emptied, tc.wantEmptied, order)
+			}
+		})
 	}
 }
 
