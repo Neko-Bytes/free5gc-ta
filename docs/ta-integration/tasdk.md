@@ -33,6 +33,8 @@ Read the packages from the bottom up, in this order.
 - **Important rules:**
   - A missing key is not an error: `Read` returns empty bytes.
   - `Dial` binds the key to its owner at startup (`add_owner`), so a wrong key or DID fails early.
+  - Answers may be up to 64 MiB (`get_category` is one message); keepalive 30 s + 10 s notices a TA host that
+    disappears (D46).
   - `DialWithRetry` does not retry `ErrUnauthenticated` or `ErrInvalidConfig`: waiting cannot fix them.
   - After the first `UNAUTHENTICATED` answer a Conn refuses every later call itself, without asking the
     TA (`revoked`). Why: the TA then no longer accepts the key (revoked), and a client must not retry
@@ -105,7 +107,8 @@ Read the packages from the bottom up, in this order.
 - **Main parts:** `Lookup`, `Register` (fails with `ErrExists` if present), `Remove`, `Forget`, `List`.
   Stored value: `{"ownerId":7,"homeDid":"did:web:...:ue:<id>"}`.
   GPSI index (`gpsi.go`, decisions D34): `LookupGPSI`, `RegisterGPSI` (fails with `ErrGPSITaken` if
-  another SUPI has it; same SUPI writes nothing), `RemoveGPSI` (only its own entry), `CheckGPSI`.
+  another SUPI has it; same SUPI writes nothing), `RemoveGPSI` (only its own entry), `RemoveOtherGPSIs`
+  (all entries of a SUPI except one; lists the category), `CheckGPSI`.
   Key `gpsi-map/<GPSI>` → `{"supi"}`, no cache. `List` does not include GPSI entries.
 - **Important rules:**
   - UDR calls `Lookup`, and `LookupGPSI` for identity data. Creating and removing subscribers is the
@@ -146,15 +149,17 @@ Read the packages from the bottom up, in this order.
     webconsole logs these errors (`internal/redact`, shared with `directory`'s SUPI and GPSI redaction; D45).
   - A Create that fails after the new owner removes the GPSI entry it wrote and retires the home DID,
     also when ctx was cancelled (D45). The owner and any data already written stay in the TA (no delete).
+    If only the answer to the last write (phonebook) was lost, Create asks the TA: entry there = success,
+    no answer = nothing is undone, because the subscriber may be live (D46).
   - All input is checked **before** a new owner (an owner can never be deleted again), the SUPI too
-    (not empty, no surrounding spaces, at most 256 bytes).
+    (not empty, no surrounding spaces, at most 256 bytes, no GPSI).
   - `Create`, `Put` and `Delete` of the same SUPI take turns (`internal/keylock`). Without that, two
     creates at the same time each added an owner, and the loser's owner kept the keys for ever.
     Limit: one process only (one webconsole).
   - Error texts carry the owner ID, never the SUPI.
   - `Data.GPSI` (nil = keep): the identity record and the GPSI index change together. A new GPSI is
     claimed before any data write; an old one is released after the new data is written; Delete
-    releases it first (otherwise a retry could not find it any more).
+    releases it first. Both find the entries in the index by SUPI, not in the identity record (D46).
   - `Patch(supi, Data, merge)`: merges each record into the stored one with the caller's merge function
     (the webconsole passes RFC 7396 `jsonpatch.MergePatch`), under the same per-SUPI lock as `Put`.
     tasdk itself has no JSON-patch dependency.

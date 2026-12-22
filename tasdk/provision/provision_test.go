@@ -36,6 +36,8 @@ type testTA struct {
 	denied     map[uint64]int
 	writeOrder []string
 	addErr     error
+	failWrite  string // the write of this key fails and stores nothing
+	loseAnswer string // the write of this key is stored, but the caller gets a timeout
 }
 
 func newTestTA() *testTA {
@@ -68,9 +70,17 @@ func (t *testTA) Write(ctx context.Context, l taconn.Location, value []byte) err
 		t.mu.Unlock()
 		return fmt.Errorf("fake: %w", taconn.ErrDenied)
 	}
+	if t.failWrite != "" && l.Key == t.failWrite {
+		t.mu.Unlock()
+		return fmt.Errorf("fake: %w", taconn.ErrUnavailable)
+	}
 	t.writeOrder = append(t.writeOrder, fmt.Sprintf("%d/%#02x/%s", l.Owner, l.Category, l.Key))
+	lost := t.loseAnswer != "" && l.Key == t.loseAnswer
 	t.mu.Unlock()
-	return t.MemBackend.Write(ctx, l, value)
+	if err := t.MemBackend.Write(ctx, l, value); err != nil || !lost {
+		return err
+	}
+	return fmt.Errorf("fake: answer lost: %w", taconn.ErrUnavailable)
 }
 
 // Read is refused like Write until the link is there, as at the TA.
@@ -332,6 +342,56 @@ func TestDeleteClearsDataThenPhonebook(t *testing.T) {
 	existed, err = p.Delete(ctx, supi)
 	if err != nil || existed {
 		t.Fatalf("second Delete = (%v, %v), want (false, nil)", existed, err)
+	}
+}
+
+func TestDeleteWithUnreadableIdentity(t *testing.T) {
+	tests := map[string]func(ta *testTA, owner uint64){
+		"no link to the category": func(ta *testTA, owner uint64) { ta.Unlink(owner, schema.CatSubscriptionData) },
+		"foreign format": func(ta *testTA, owner uint64) {
+			ta.SetRaw(taconn.Location{Owner: owner, Category: schema.CatSubscriptionData, Key: "identityData"}, []byte("x"))
+		},
+	}
+	for name, breakIt := range tests {
+		t.Run(name, func(t *testing.T) {
+			p, ta, _ := newTest(t)
+			ctx := context.Background()
+			const gpsi = "msisdn-0900000001"
+			s, err := p.Create(ctx, supi, withGPSI(gpsi))
+			if err != nil {
+				t.Fatal(err)
+			}
+			breakIt(ta, s.Owner)
+			if existed, err := p.Delete(ctx, supi); err != nil || !existed {
+				t.Fatalf("Delete = (%v, %v), want (true, nil)", existed, err)
+			}
+			if _, err := p.Lookup(ctx, supi); !errors.Is(err, ErrNotFound) {
+				t.Errorf("Lookup after Delete: %v, want ErrNotFound", err)
+			}
+			if _, err := p.dir.LookupGPSI(ctx, gpsi); !errors.Is(err, ErrNotFound) {
+				t.Errorf("GPSI still in the index: %v", err)
+			}
+		})
+	}
+}
+
+// The TA stored the phonebook entry, but the answer was lost: the subscriber is live, so
+// Create must not retire its home DID.
+func TestCreateRegisterAnswerLost(t *testing.T) {
+	p, ta, _ := newTest(t)
+	ctx := context.Background()
+	const gpsi = "msisdn-0900000001"
+	ta.loseAnswer = schema.PhonebookKey(supi)
+	if _, err := p.Create(ctx, supi, withGPSI(gpsi)); err != nil {
+		t.Fatalf("Create: %v, want success (the entry is in the TA)", err)
+	}
+	for _, step := range ta.order() {
+		if strings.HasPrefix(step, "retire") {
+			t.Errorf("home DID of a live subscriber retired")
+		}
+	}
+	if got := lookupGPSI(t, p, gpsi); got != supi {
+		t.Errorf("GPSI -> %q, want the subscriber", got)
 	}
 }
 

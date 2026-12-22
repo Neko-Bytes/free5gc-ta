@@ -647,3 +647,19 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
   alias (checked with a fresh public clone).
 - Run: `up`, `status`, `logs`, `ue` with an unknown IMSI (rejected), `ue-stop`. Dry run only: `down`,
   `restart`, `clean`.
+
+## 2026-12-22 — Second code review: 22 findings fixed (D46)
+
+- tasdk: `RemoveOtherGPSIs`; Create after a lost phonebook answer; GPSI refused as SUPI; `limit_` key rule removed
+  (nothing could ever write it); receive limit and keepalive in `taconn.Dial`.
+  Tests: `TestDeleteWithUnreadableIdentity`, `TestCreateRegisterAnswerLost`, `TestFailedPutDoesNotBlockGPSI`,
+  `TestGPSIAsSUPIIsRefused`, `TestListCategoryLargerThanGRPCDefault`.
+- UDR: PUT replaces; sm-data list of one PLMN only; usage-monitoring PATCH; error answers.
+  Tests: `TestPutReportsExistedAndReplaces`, `TestGetManySmDataOnlyThisPLMN`, `TestSmDataPatchStoresUsageMonData`,
+  `TestTAFailureIs500WithoutInternals`.
+- PCF: no panic on missing charging data, precedence or `qosRef`. Test: `smpolicy_internal_test.go`.
+- Webconsole: login and tenant check, POST without GPSI, bulk GPSIs, PUT by GPSI, live SQN, unreadable
+  subscribers, shutdown. Tests: `subscriber_handlers_internal_test.go`, `webui_init_internal_test.go`.
+- Checks: gofmt, vet, `go test -race ./...` in tasdk, UDR, PCF and webconsole `backend`; golangci-lint 0 (UDR
+  `processor`: the 4 old findings).
+- Not run: the container lab, the interop tests, keepalive against a TA host that disappears.

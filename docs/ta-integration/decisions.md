@@ -327,3 +327,25 @@ A `/code-review` of tasdk against the TA found eight issues; each was checked in
 - Not done: upstream UDR's GIN access log writes request URLs with SUPIs (`/subscription-data/imsi-...`).
   It is outside tasdk and the same in every free5gc NF; it needs its own decision.
 
+**D46. Findings of the second code review, fixed (2026-12-22).**
+A `/code-review` of the whole tasdk setup listed 22 issues; each was checked in the code first, all held.
+Decisions behind the fixes:
+- **PUT replaces.** `tasdkdb.PutDataToDB` copied MongoDB's `$set` merge. The openapi models leave out false and
+  empty fields, so a PUT could never clear one (`purgeFlag` stayed true after a new registration). HTTP PUT
+  replaces the resource; every caller sends the whole resource.
+- **GPSI entries are released by SUPI, from the index.** Before, Put and Delete took the old GPSI from the
+  identity record. That blocked a delete when the owner had withdrawn category 3, and a failed Put could
+  leave an entry nobody found again. Cost: one list of the phonebook category per edit with a GPSI and per delete.
+- **A lost answer to the phonebook write** (`Create`, last step): ask the TA. Entry there = success;
+  not there = undo; no answer = undo nothing, because the subscriber may be live and needs its home DID.
+- **A TA failure is a 500 on every UDR route**, also for lists and deletes (`respondDBError`).
+  `DeleteDataFromDB` is removed from `DbConnector`.
+- **One unreadable subscriber does not break a list** (link withdrawn, foreign format). It gets a row with
+  PLMN `unreadable`; the static IP check and the charging list skip it with a warning. A TA failure still fails the list.
+- **Subscriber routes need a login and the right tenant** (webconsole.md). Before, anyone who reached port 5000
+  could read K and OPc. Scripts must send the `Token` header.
+- **gRPC client:** answers up to 64 MiB (default 4; `get_category` is one message) and keepalive 30 s + 10 s.
+  The TA sets no limit on client pings (tonic/h2, read in the code; not tested against a dropped host).
+- **Webconsole shutdown** cancels running requests after 3 s and gives them 6 s to undo a half-created subscriber.
+- Not taken: compare the submitted SQN with the stored one on save. The form now shows the live SQN, which is enough
+  without guessing what the operator meant.

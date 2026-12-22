@@ -49,16 +49,17 @@ So **CHF is unchanged**: it only ever read the per-session copies (`NFs/chf/pkg/
 - Changed: upstream's charging lookup could return a per-session copy of an **earlier** session (its
   filter did not exclude `ratingGroup`), and the new session then started from that session's
   remaining quota. Now it always starts from the provisioned data.
-- Kept (upstream risk): a flow rule without flow-level charging data panics at
-  `smpolicy.go` `chargingInterface["chargingMethod"].(string)`, because the lookup returns `nil` without
-  an error. The webconsole UI always creates both.
+- Changed (D46): a flow rule without flow-level charging data, or with precedence or `qosRef` 0, no longer
+  panics. The rule then has no charging; a missing number counts as 0 (`numberIn` in `smpolicy.go`).
+- Kept: a flow rule filter with one port (`"1.1.1.1/32 80"` instead of `80-80`) still panics
+  (`strings.Split(tokens[1], "-")[1]` in `smpolicy.go`).
 - PCF does not start without `trustAnchor.addr`, and stops starting if the TA refuses its owner.
   Like UDR, the process then exits with code 0 (upstream `Start()` pattern).
 
 ## Tests
 
 `internal/tadata/tadata_test.go` (fields and number types as `smpolicy.go` reads them, slice- and
-flow-level charging, unknown subscriber, not connected), `pkg/factory/config_test.go`. The handler
-code itself has no unit test (upstream has none); it is covered by the container lab: on 2026-12-10 a
+flow-level charging, unknown subscriber, not connected), `pkg/factory/config_test.go`. `smpolicy_internal_test.go` tests the handler's
+helpers for missing fields. The handler itself has no unit test (upstream has none); it is covered by the container lab: on 2026-12-10 a
 subscriber with no MongoDB data got its PDU sessions, and PCF wrote per-session charging rows whose
 method and quota came from the TA (LOG.md, container-lab.md).

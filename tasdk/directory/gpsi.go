@@ -109,6 +109,31 @@ func (d *Directory) RemoveGPSI(ctx context.Context, gpsi, supi string) error {
 	return nil
 }
 
+// RemoveOtherGPSIs removes every index entry of supi except keep ("" = all of them).
+//
+// shortcut: it lists the whole phonebook category, fine while only the webconsole calls it
+// (one subscriber edit or delete); add a SUPI -> GPSI key if that gets slow.
+func (d *Directory) RemoveOtherGPSIs(ctx context.Context, supi, keep string) error {
+	records, err := d.store.List(ctx, d.owner, schema.CatPhonebook, schema.GPSIPrefix)
+	if err != nil {
+		return fmt.Errorf("directory remove gpsis: %w", err)
+	}
+	for name, data := range records {
+		gpsi := strings.TrimPrefix(name, schema.GPSIPrefix)
+		got, err := decodeGPSIEntry(data)
+		if err != nil {
+			return fmt.Errorf("directory remove gpsis: %w", err)
+		}
+		if got != supi || gpsi == keep {
+			continue
+		}
+		if err := d.RemoveGPSI(ctx, gpsi, supi); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func decodeGPSIEntry(data []byte) (string, error) {
 	var e gpsiEntry
 	if err := json.Unmarshal(data, &e); err != nil {

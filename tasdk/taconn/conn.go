@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/keepalive"
 
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/pb"
 )
@@ -72,6 +73,19 @@ type Conn struct {
 	revoked atomic.Bool
 }
 
+const (
+	// maxRecvMsgSize bounds one answer. get_category returns a whole category in one message,
+	// and the phonebook category grows with every subscriber: grpc-go's default of 4 MiB is
+	// too small for it. (The TA's own clients set no limit at all.)
+	maxRecvMsgSize = 64 << 20
+	// A TA host that disappears without closing the connection is noticed after about
+	// keepaliveTime + keepaliveTimeout, not after the kernel's retransmission limit (many
+	// minutes). grpc-go also sets TCP_USER_TIMEOUT to keepaliveTimeout. Pings go out only
+	// while a call is open (UDR and PCF: always, the phonebook watch).
+	keepaliveTime    = 30 * time.Second
+	keepaliveTimeout = 10 * time.Second
+)
+
 // Dial makes ONE attempt to connect: it asks the TA for its ID and lets the Auth
 // establish the owner identity. Use DialWithRetry to keep trying at startup.
 func Dial(ctx context.Context, cfg Config) (*Conn, error) {
@@ -87,6 +101,9 @@ func Dial(ctx context.Context, cfg Config) (*Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("taconn dial %s: %w", cfg.Addr, err)
 	}
+	opts = append(opts,
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxRecvMsgSize)),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: keepaliveTime, Timeout: keepaliveTimeout}))
 	opts = append(opts, cfg.extraDialOptions...)
 
 	// NewClient does not connect yet. The first RPC below opens the connection.

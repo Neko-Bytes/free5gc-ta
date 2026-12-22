@@ -13,7 +13,7 @@ The first TA connector (`internal/database/tadb` + `internal/ta`) was removed in
 
 ## The new connector: `internal/database/tasdkdb`
 
-UDR's handlers (`internal/sbi/processor/*.go`) are upstream code. The **only** change: each
+UDR's handlers (`internal/sbi/processor/*.go`) are upstream code. Two changes: error answers (below), and each
 `mongoapi.X(...)` call is `p.X(...)` on the `DbConnector` interface (`internal/database/database.go`),
 with the same arguments (decisions D26). Check it with
 `git diff -U0 v1.4.4 -- internal/sbi | grep '^[-+]'`. They pass a MongoDB collection name and a
@@ -22,11 +22,11 @@ MongoDB filter. Both `mongodb.MongoDbConnector` and `tasdkdb.Connector` implemen
 | Method | What it does |
 |---|---|
 | `GetDataFromDB` | read one record (schema → phonebook → `tastore.Get`) |
-| `PutDataToDB` | merge the given fields into the record, like MongoDB's `$set`; returns "existed before" |
+| `PutDataToDB` | replace the whole record (D46; MongoDB's `$set` merged); returns "existed before" |
 | `PatchDataToDBAndNotify` | apply a JSON Patch (RFC 6902); the record must exist |
 | `MergePatchDataToDB` | JSON merge patch (RFC 7396); missing record: no write, no error (like `mongoapi`) |
 | `JSONPatchExtendDataToDB` | JSON Patch on one field of the record (`operatorSpecificDataContainerMap`) |
-| `DeleteDataFromDB` / `DeleteOneFromDB` | write an empty value (D42); the second returns the error |
+| `DeleteOneFromDB` | write an empty value (D42); a missing record is no error. `DeleteDataFromDB`, which hid errors, is gone (D46) |
 | `GetManyFromDB` | list by key prefix, then keep records that match the filter (`filter.go`) |
 | `GetManyFromDBWithArg` | same, with a collation: `IGNORE_CASE` compares strings without case |
 | `DeleteOwnerFromDB` | not supported: removing subscribers is the webconsole's job |
@@ -92,8 +92,14 @@ answered 403 for every error (the SQN PATCH even with status 500 and a 403 body)
 for an unknown subscriber; PUT ue-policy-set answered 201 for an update and after a failed write; a
 successful PATCH of policy sm-data answered 403 (missing `return`). Tests:
 `internal/sbi/processor/write_errors_test.go`, `tasdkdb/connector_test.go` (`TestProblemForWriteErrors`).
-Not changed: the application-data and usage-monitoring writes (PFD, BDT, influence data), which already
-answer an error status.
+
+Since D46 the same mapping (`respondDBError` in `processor.go`) also answers these, which hid a TA failure:
+the lists of PFDs, BDT data, SMF registrations and influence data (were 200 with no data), usage-monitoring
+and ue-policy-set GET (404), sm-data GET and influence/BDT/usage-monitoring writes (403), and every DELETE
+(204). Test: `TestTAFailureIs500WithoutInternals`.
+
+PATCH policy sm-data stores each limit of the body as its own usage-monitoring record
+(`usageMon_<limitId>`); a new limit is added. Before D46 it always answered 500 (wrong key parameter).
 
 ## Known limits (not fixed yet)
 

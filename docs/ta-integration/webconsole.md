@@ -40,15 +40,19 @@ The UI gets them back with `.`.
 
 ## Request by request
 
+Every subscriber route needs a login token (header `Token`): without a valid one **401**. A user who is not
+admin reaches only subscribers of their tenant (D35); another tenant's subscriber answers **404**, like a
+missing one (`requireLogin`, `maySeeSubscriber` in `ta_subscriber.go`; D46).
+
 | Request | TA step | On TA error |
 |---|---|---|
 | `POST /api/subscriber/:ueId/:plmn[/:n]` | `provision.Create` with GPSI and the creator's tenant | 409 exists (any tenant), 400 bad data or `duplicate gpsi`, 503 not connected, 500 other |
-| `PUT /api/subscriber/:ueId/:plmn` | `provision.Put` (creates if missing; removed slices are deleted; GPSI moved; tenant kept) | same |
+| `PUT /api/subscriber/:ueId/:plmn` | `provision.Put` (creates if missing; removed slices are deleted; GPSI moved; tenant kept, on a create the creator's). The path may be a GPSI; an unknown one → 404 | same |
 | `PATCH ...` | `provision.Patch`: RFC 7396 merge into the stored records, as MongoDB's `RestfulAPIMergePatch` did; slices replaced; GPSI and tenant unchanged; unknown subscriber → 404 | same |
 | `DELETE /api/subscriber/:ueId/:plmn` | `provision.Delete` (all PLMNs, D31; GPSI freed) | nothing changed, a retry sees the same state |
 | `DELETE /api/subscriber` (several) | `provision.Delete` for each | stops at the first error; the ones before it are gone |
 | `GET /api/subscriber/:ueId/:plmn` | read from the TA; a GPSI is turned into the SUPI through the GPSI index | not in TA: **404** (was: 200 with empty data from MongoDB) |
-| `GET /api/subscriber` | TA rows, filtered by the tenant record (D35) | 500/503 |
+| `GET /api/subscriber` | TA rows, filtered by the tenant record (D35). Data the core cannot read: one row with PLMN `unreadable`, so it can still be deleted | 500/503 |
 | `POST /api/verify-staticip` | the other subscribers' slices from the TA (reads every subscriber) | 500 |
 | `GET /api/charging-data/:method` | provisioned charging data from the TA, MongoDB shape (`tasdk/policydata`) | 500/503 |
 
@@ -88,16 +92,16 @@ until the TA is connected, every subscriber request answers **503**. Log lines: 
   removed the PLMN-independent data (authentication, policy, GPSI map), so the subscriber was gone in
   effect there too (D31).
 - POST of several subscribers (`/:n`) stops at the first failure; the subscribers before it stay
-  (upstream behaviour). Upstream also gives all of them the same GPSI, so the second one is refused
-  with `duplicate gpsi` when a GPSI is set.
+  (upstream behaviour). With a GPSI, each gets the next MSISDN (D46).
 - `provision` serializes writes per SUPI (and the GPSI index per GPSI) inside one webconsole process
   only. Two webconsoles could still race.
-- A failed Create after the GPSI was claimed leaves the GPSI reserved for that SUPI until a retry of
-  the same SUPI succeeds.
+- The form shows the live SQN (UDR advances it in `auth`, not in `webAuth`) and sends it back on save. If the
+  UE authenticates between load and save, the SQN goes back; the UE then resynchronises.
+- These routes still do not check the login (not subscriber data): single profile GET, PUT and DELETE,
+  and `GET /api/ue-pdu-session-info`.
 - Changing the quota of a running session ("recharge", `sendRechargeNotification`) is not wired to the
   TA path. Upstream's PUT deleted the session rows before it looked for them, so it did not fire there
   either.
-- A tenant user sees only subscribers with a tenant record; subscribers written by `PUT` (no tenant)
-  or by other tools are listed for admins only.
+- A tenant user sees only subscribers with a tenant record; subscribers written by other tools are listed for admins only.
 - The list, the static IP check and the charging list read every subscriber from the TA: fine for a
   lab, slow for many thousands of subscribers.

@@ -63,7 +63,7 @@ func TestKey(t *testing.T) {
 		{"subscriptionData.provisionedData.amData", Params{"ueId": "imsi-1"}, "", ErrMissingParam},
 		{"subscriptionData.contextData.smfRegistrations", Params{"pduSessionId": "5"}, "context_smf_5", nil},
 		{"policyData.ues.smData", Params{"ueId": "imsi-1"}, "smPolicy", nil},
-		{"policyData.ues.smData", Params{"ueId": "imsi-1", "limitId": "L1"}, "limit_L1", nil},
+		{"policyData.ues.smData.usageMonData", Params{"ueId": "imsi-1", "usageMonId": "L1"}, "usageMon_L1", nil},
 		{"policyData.bdtData", Params{"bdtReferenceId": "b1"}, "bdtData_b1", nil},
 		{"applicationData.influenceData", Params{"influenceId": "inf-9"}, "inf-9", nil},
 		{"no.such.collection", nil, "", ErrUnknownCollection},

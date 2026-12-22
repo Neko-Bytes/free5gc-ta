@@ -17,7 +17,9 @@
 // The GPSI (Data.GPSI) is kept in two places that must agree: the subscriber's
 // identityData record and the GPSI index (directory). Create and Put claim the GPSI in
 // the index BEFORE any data write, so a GPSI of another subscriber costs no owner and
-// writes nothing; Put releases an old GPSI only AFTER the new data is written.
+// writes nothing; Put releases an old GPSI only AFTER the new data is written. Put and
+// Delete find the entries to release in the index by SUPI, not in the identity record: a
+// failed Put can leave two entries, and the owner can change or lock the record.
 //
 // Every error is returned. The caller (an HTTP handler) must report it to the user.
 package provision
@@ -196,14 +198,13 @@ func (p *Provisioner) create(ctx context.Context, supi string, d Data) (Subscrib
 	if err != nil {
 		return Subscriber{}, fmt.Errorf("provision create: new owner: %w", err)
 	}
-	gpsiTaken := false
 	// After a failure nothing may point at the new owner: a left GPSI entry would block the
 	// GPSI for every other SUPI, a left home DID would stay published. The owner itself
 	// stays in the TA (it has no delete). Not cancelled with ctx: the undo must still run.
 	fail := func(err error) (Subscriber, error) {
 		uctx := context.WithoutCancel(ctx) // each call has its own timeout (taconn, didservice)
 		errs := []error{fmt.Errorf("provision create (owner %d, not registered): %w", owner, err)}
-		if gpsiTaken {
+		if gpsi != "" { // also when RegisterGPSI failed: its write may have reached the TA
 			if err := p.dir.RemoveGPSI(uctx, gpsi, supi); err != nil {
 				errs = append(errs, fmt.Errorf("undo GPSI entry: %w", err))
 			}
@@ -217,16 +218,26 @@ func (p *Provisioner) create(ctx context.Context, supi string, d Data) (Subscrib
 		if err := p.dir.RegisterGPSI(ctx, gpsi, supi); err != nil {
 			return fail(err)
 		}
-		gpsiTaken = true
 	}
 	if err := p.apply(ctx, owner, plan, time.Now().Add(p.linkWait)); err != nil {
 		return fail(err)
 	}
 	// Last step: from now on the UDR can find the subscriber.
 	if err := p.dir.Register(ctx, supi, directory.Entry{OwnerID: owner, HomeDID: homeDID}); err != nil {
-		return fail(err)
+		// After a timeout the entry may be in the TA all the same. Undoing the rest would
+		// then leave a live subscriber without its home DID, so ask the TA first.
+		e, lerr := p.dir.Lookup(context.WithoutCancel(ctx), supi)
+		switch {
+		case lerr == nil && e.OwnerID == owner:
+			// registered: the create succeeded
+		case lerr == nil || errors.Is(lerr, ErrNotFound):
+			return fail(err)
+		default:
+			return Subscriber{}, fmt.Errorf("provision create (owner %d, unknown if registered, nothing undone): %w",
+				owner, errors.Join(err, lerr))
+		}
 	}
-	return Subscriber{SUPI: supi, Owner: owner, p: p}, nil
+	return Subscriber{SUPI: supi, Owner: owner, homeDID: homeDID, p: p}, nil
 }
 
 // Put writes the subscriber's data, replacing the given records and item sets.
@@ -303,12 +314,9 @@ func (p *Provisioner) Patch(ctx context.Context, supi string, d Data, merge Merg
 }
 
 // putWithGPSI is Put of an existing subscriber whose GPSI is given: claim the new GPSI,
-// write the data and the identity record, then release the old GPSI.
+// write the data and the identity record, then release the old GPSI. After a failure both
+// may point to the subscriber; the next Put or Delete releases what is left over.
 func (p *Provisioner) putWithGPSI(ctx context.Context, s Subscriber, d Data) error {
-	old, err := s.gpsi(ctx)
-	if err != nil {
-		return fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
-	}
 	gpsi := *d.GPSI
 	if err := p.checkGPSIFree(ctx, gpsi, s.SUPI); err != nil {
 		return fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
@@ -331,10 +339,8 @@ func (p *Provisioner) putWithGPSI(ctx context.Context, s Subscriber, d Data) err
 			return fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
 		}
 	}
-	if old != "" && old != gpsi {
-		if err := p.dir.RemoveGPSI(ctx, old, s.SUPI); err != nil {
-			return fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
-		}
+	if err := p.dir.RemoveOtherGPSIs(ctx, s.SUPI, gpsi); err != nil {
+		return fmt.Errorf("provision put (owner %d): %w", s.Owner, err)
 	}
 	return nil
 }
@@ -410,16 +416,9 @@ func (p *Provisioner) Delete(ctx context.Context, supi string) (existed bool, er
 	if err != nil {
 		return false, fmt.Errorf("provision delete: %w", err)
 	}
-	// GPSI first: once the identity record is gone, a retry could no longer find it, and
-	// the index entry would block the GPSI for ever.
-	gpsi, err := s.gpsi(ctx)
-	if err != nil {
+	// From the index, not from the identity record: the core may have lost the link to it.
+	if err := p.dir.RemoveOtherGPSIs(ctx, supi, ""); err != nil {
 		return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
-	}
-	if gpsi != "" {
-		if err := p.dir.RemoveGPSI(ctx, gpsi, supi); err != nil {
-			return true, fmt.Errorf("provision delete (owner %d): %w", s.Owner, err)
-		}
 	}
 	// Every value, also ones tasdk did not write (a UE that took over its owner may write
 	// its own), as the TA documents a delete (D42).
@@ -632,20 +631,22 @@ func (p *Provisioner) untilLinked(ctx context.Context, linkUntil time.Time, call
 	}
 }
 
-// subscriberResource looks up a collection and checks that it is subscriber data.
-// provision never writes core data (shared data, application data).
 // maxSUPILen bounds the phonebook key; real SUPIs (imsi-, nai-, gci-, gli-) are far shorter.
 const maxSUPILen = 256
 
 // checkSUPI refuses SUPIs that cannot be a phonebook key: empty, with surrounding
 // spaces, or too long. TS 29.505 allows almost any other string, so no stricter pattern.
+// A GPSI is refused too: it names a subscriber, it cannot be a new one.
 func checkSUPI(supi string) error {
-	if supi == "" || strings.TrimSpace(supi) != supi || len(supi) > maxSUPILen {
+	if supi == "" || strings.TrimSpace(supi) != supi || len(supi) > maxSUPILen ||
+		strings.HasPrefix(supi, "msisdn-") || strings.HasPrefix(supi, "extid-") {
 		return fmt.Errorf("%w: invalid SUPI", ErrBadData)
 	}
 	return nil
 }
 
+// subscriberResource looks up a collection and checks that it is subscriber data.
+// provision never writes core data (shared data, application data).
 func subscriberResource(coll string) (schema.Resource, error) {
 	r, err := schema.Lookup(coll)
 	if err != nil {

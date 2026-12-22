@@ -68,11 +68,8 @@ var table = []Resource{
 	// --- Policy data: category 4 ---------------------------------------------------------
 	{Coll: "policyData.ues.amData", Type: "amPolicy",
 		Owner: OwnerSubscriber, Category: CatPolicyData, Keys: fixed("amPolicy")}, // same (webconsole writes it)
-	// PolicyDataUesUeIdSmDataPatchProcedure writes usage-monitoring data into this
-	// collection with a "limitId" filter (processor/default.go:383). Kept as today.
 	{Coll: "policyData.ues.smData", Type: "smPolicy",
-		Owner: OwnerSubscriber, Category: CatPolicyData,
-		Keys: []KeyRule{{Param: "limitId", Prefix: "limit_"}, {Prefix: "smPolicy"}}}, // same
+		Owner: OwnerSubscriber, Category: CatPolicyData, Keys: fixed("smPolicy")}, // same
 	{Coll: "policyData.ues.smData.usageMonData", Type: "usageMonData",
 		Owner: OwnerSubscriber, Category: CatPolicyData, Keys: by("usageMonId", "usageMon_"),
 		List: &KeyRule{Prefix: "usageMon_"}}, // same key; list fixed

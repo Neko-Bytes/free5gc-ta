@@ -440,3 +440,21 @@ func TestUnauthenticatedLatchesTheConn(t *testing.T) {
 		t.Fatalf("the TA got %d more calls after the revoke, want 0", len(f.lastCaller)-calls)
 	}
 }
+
+// get_category returns a whole category in one message: more than grpc-go's default 4 MiB
+// must get through.
+func TestListCategoryLargerThanGRPCDefault(t *testing.T) {
+	f := newFakeTA()
+	c := dialFake(t, f)
+	ctx := context.Background()
+	for i := range 5 {
+		l := Location{Owner: c.OwnerID(), Category: 1, Key: fmt.Sprint(i)}
+		if err := c.Write(ctx, l, make([]byte, 1<<20)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := c.ListCategory(ctx, c.OwnerID(), 1)
+	if err != nil || len(got) != 5 {
+		t.Fatalf("ListCategory = (%d entries, %v), want 5", len(got), err)
+	}
+}

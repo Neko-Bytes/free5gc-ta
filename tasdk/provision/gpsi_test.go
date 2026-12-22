@@ -116,3 +116,55 @@ func TestCreateWithoutGPSIWritesNoIdentity(t *testing.T) {
 		t.Errorf("identity record for a subscriber without GPSI: %v", err)
 	}
 }
+
+// A Put that fails after it claimed the new GPSI must not block a GPSI for ever: a retry
+// or a delete releases every entry of the subscriber.
+func TestFailedPutDoesNotBlockGPSI(t *testing.T) {
+	const a, b = "msisdn-0900000001", "msisdn-0900000002"
+	setup := func(t *testing.T) *Provisioner {
+		p, ta, _ := newTest(t)
+		if _, err := p.Create(context.Background(), "imsi-1", withGPSI(a)); err != nil {
+			t.Fatal(err)
+		}
+		ta.failWrite = "identityData"
+		if _, err := p.Put(context.Background(), "imsi-1", withGPSI(b)); err == nil {
+			t.Fatal("Put succeeded, want a TA failure")
+		}
+		ta.failWrite = ""
+		return p
+	}
+	t.Run("delete frees both", func(t *testing.T) {
+		p := setup(t)
+		if _, err := p.Delete(context.Background(), "imsi-1"); err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range []string{a, b} {
+			if _, err := p.dir.LookupGPSI(context.Background(), g); !errors.Is(err, ErrNotFound) {
+				t.Errorf("%s still in the index: %v", g, err)
+			}
+		}
+	})
+	t.Run("retry frees the old one", func(t *testing.T) {
+		p := setup(t)
+		if _, err := p.Put(context.Background(), "imsi-1", withGPSI(b)); err != nil {
+			t.Fatal(err)
+		}
+		if lookupGPSI(t, p, a) != "" || lookupGPSI(t, p, b) != "imsi-1" {
+			t.Errorf("index: %s -> %q, %s -> %q", a, lookupGPSI(t, p, a), b, lookupGPSI(t, p, b))
+		}
+	})
+}
+
+// A GPSI is not a SUPI: Put by GPSI must not create a second subscriber.
+func TestGPSIAsSUPIIsRefused(t *testing.T) {
+	p, ta, _ := newTest(t)
+	owners := ta.nextOwner
+	for _, id := range []string{"msisdn-0900000001", "extid-a@b.c"} {
+		if _, err := p.Put(context.Background(), id, sample()); !errors.Is(err, ErrBadData) {
+			t.Errorf("Put(%s): %v, want ErrBadData", id, err)
+		}
+	}
+	if ta.nextOwner != owners {
+		t.Error("a GPSI as SUPI cost an owner")
+	}
+}
