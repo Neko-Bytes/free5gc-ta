@@ -82,7 +82,7 @@ export default function TenantList() {
         setRefresh(!refresh);
       })
       .catch((err) => {
-        alert(err.response.data.message);
+        alert(err.response?.data?.cause ?? err.message);
       });
   };
 

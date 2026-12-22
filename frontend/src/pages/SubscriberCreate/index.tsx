@@ -22,6 +22,7 @@ import SubscriberFormUeAmbr from "./SubscriberFormUeAmbr";
 import SubscriberFormSessions from "./SubscriberFormSessions";
 import { FlowsMapperImpl as SubscriptionFlowsMapperImpl, SubscriptionMapperImpl } from "../../lib/dtos/subscription";
 import { FlowsMapperImpl as ProfileFlowsMapperImpl, ProfileMapperImpl } from "../../lib/dtos/profile";
+import { incrementId } from "../../lib/utils";
 import { validateSubscription } from "../../lib/validator/subscriptionValidator";
 
 // Max concurrent requests per batch. Keeps browser + server from being overwhelmed.
@@ -94,16 +95,6 @@ function SubscriberCreate() {
     return <div>Loading...</div>;
   }
 
-  const supiIncrement = (supi: string): string => {
-    const imsi = supi.split("-", 2);
-    if (imsi.length !== 2) {
-      return supi;
-    }
-    let number = Number(imsi[1]);
-    number += 1;
-    return "imsi-" + number;
-  };
-
   // FIX: async onCreate with batched requests and progress tracking.
   //
   // Root cause of Issue #158:
@@ -149,9 +140,15 @@ function SubscriberCreate() {
     // is free of mutation side effects.
     const tasks: Array<{ supi: string; payload: typeof subscription }> = [];
     let supi = subscription.ueId;
+    // A GPSI belongs to one subscriber, so each one gets the next MSISDN.
+    let amData = subscription.AccessAndMobilitySubscriptionData;
     for (let i = 0; i < total; i++) {
-      tasks.push({ supi, payload: { ...subscription, ueId: supi } });
-      supi = supiIncrement(supi);
+      tasks.push({
+        supi,
+        payload: { ...subscription, ueId: supi, AccessAndMobilitySubscriptionData: amData },
+      });
+      supi = incrementId(supi);
+      amData = { ...amData, gpsis: amData?.gpsis?.map(incrementId) };
     }
 
     const errors: string[] = [];

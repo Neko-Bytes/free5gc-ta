@@ -27,9 +27,12 @@ const (
 	ChargingOnline  = "Online"
 )
 
+// cdrDir is where the FTP server (backend/billing) stores the CDR files. A variable for tests.
+var cdrDir = "/tmp/webconsole/"
+
 func hashedCdrFilePathForSupi(supi string) string {
 	sum := sha256.Sum256([]byte(supi))
-	return "/tmp/webconsole/chf-" + hex.EncodeToString(sum[:]) + ".cdr"
+	return cdrDir + "chf-" + hex.EncodeToString(sum[:]) + ".cdr"
 }
 
 func resolveCdrFilePathForSupi(supi string) (string, error) {
@@ -38,7 +41,7 @@ func resolveCdrFilePathForSupi(supi string) (string, error) {
 		return hashedPath, nil
 	}
 
-	legacyPath := "/tmp/webconsole/" + supi + ".cdr"
+	legacyPath := cdrDir + supi + ".cdr"
 	if _, err := os.Stat(legacyPath); err == nil {
 		return legacyPath, nil
 	}

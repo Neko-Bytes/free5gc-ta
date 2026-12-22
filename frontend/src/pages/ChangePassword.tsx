@@ -1,11 +1,8 @@
-import React, { useContext } from "react";
+import React from "react";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import axios from "../axios";
-import { User } from "../api/api";
-
-import { LoginContext } from "../LoginContext";
 
 import Dashboard from "../Dashboard";
 
@@ -24,14 +21,13 @@ import Visibility from "@mui/icons-material/Visibility";
 import VisibilityOff from "@mui/icons-material/VisibilityOff";
 
 export interface Password {
+  currentPassword?: string;
   password?: string;
   passwordConfirm?: string;
 }
 
 export default function ChangePassword() {
   const navigation = useNavigate();
-
-  const { user } = useContext(LoginContext);
 
   const [password, setPassword] = useState<Password>({});
 
@@ -44,6 +40,10 @@ export default function ChangePassword() {
   const handleMouseDownPasswordConfirm = () => setShowPasswordConfirm(!showPasswordConfirm);
 
   const onUpdate = () => {
+    if (!password.currentPassword) {
+      alert("Current password can't be empty");
+      return;
+    }
     if (password.password === undefined || password.password === "") {
       alert("Password can't be empty");
       return;
@@ -56,14 +56,25 @@ export default function ChangePassword() {
       alert("Password mismatch");
       return;
     }
-    const newUser: User = {
-      email: user?.username ?? "",
+    // The backend takes the user from the login token.
+    const change = {
+      currentPassword: password.currentPassword,
       encryptedPassword: password.password,
     };
-    axios.post("/api/change-password", newUser).then((res) => {
-      console.log("put result:" + res);
-      navigation("/");
-    });
+    axios
+      .post("/api/change-password", change)
+      .then(() => {
+        navigation("/");
+      })
+      .catch((err) => {
+        alert(err.response?.data?.cause ?? err.message);
+      });
+  };
+
+  const handleChangeCurrentPassword = (
+    event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
+  ): void => {
+    setPassword({ ...password, currentPassword: event.target.value });
   };
 
   const handleChangePassword = (
@@ -85,7 +96,22 @@ export default function ChangePassword() {
           <TableRow>
             <TableCell>
               <TextField
-                label="Password"
+                label="Current Password"
+                variant="outlined"
+                required
+                fullWidth
+                type="password"
+                autoComplete="current-password"
+                onChange={handleChangeCurrentPassword}
+              />
+            </TableCell>
+          </TableRow>
+        </TableBody>
+        <TableBody>
+          <TableRow>
+            <TableCell>
+              <TextField
+                label="New Password"
                 variant="outlined"
                 required
                 fullWidth

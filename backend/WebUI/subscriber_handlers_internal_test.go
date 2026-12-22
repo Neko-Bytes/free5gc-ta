@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/tastore"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/free5gc/openapi/models"
 )
@@ -280,5 +283,139 @@ func TestFlowRuleKeepsZeros(t *testing.T) {
 	b, err := json.Marshal(FlowRule{Filter: "1.1.1.1/32"})
 	if err != nil || !strings.Contains(string(b), `"precedence":0`) || !strings.Contains(string(b), `"qosRef":0`) {
 		t.Errorf("flow rule = %s (%v), want both zeros", b, err)
+	}
+}
+
+// The DID service fails halfway through a delete: the subscriber stays visible for its tenant,
+// and the retry finishes.
+func TestHalfDeletedSubscriberCanBeDeletedAgain(t *testing.T) {
+	owners := &fakeOwners{retireErr: errors.New("fake: DID service down")}
+	useTestTAWith(t, owners)
+	_, userA, userB := tokens(t)
+	createFor(t, testSupi, "msisdn-0900000000", "A")
+	if w := request(t, http.MethodDelete, testPath, userA, nil); w.Code != http.StatusInternalServerError {
+		t.Fatalf("delete: status %d, want 500", w.Code)
+	}
+	for tenant, want := range map[string]int{"A": 1, "B": 0} {
+		rows, err := taListRows(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := taRowsForTenant(rows, false, tenant)
+		if len(got) != want || (want == 1 && got[0].PlmnID != incompletePlmn) {
+			t.Errorf("tenant %s sees %v, want %d row(s) marked incomplete", tenant, got, want)
+		}
+	}
+	if w := request(t, http.MethodDelete, testPath, userB, nil); w.Code != http.StatusNotFound {
+		t.Errorf("other tenant's retry: status %d, want 404", w.Code)
+	}
+	owners.retireErr = nil
+	if w := request(t, http.MethodDelete, testPath, userA, nil); w.Code != http.StatusNoContent {
+		t.Errorf("retry: status %d body %s, want 204", w.Code, w.Body.String())
+	}
+	if rows, err := taListRows(context.Background()); err != nil || len(rows) != 0 {
+		t.Errorf("after the retry: (%v, %v), want no rows", rows, err)
+	}
+}
+
+// Deleting one subscriber removed the CDR files of all.
+func TestDeleteRemovesOnlyOwnCDR(t *testing.T) {
+	const other = "imsi-208930000000002"
+	for name, del := range map[string]struct {
+		path string
+		body any
+	}{
+		"one":     {testPath, nil},
+		"several": {"/api/subscriber", []SubsListIE{{PlmnID: testPlmn, UeId: testSupi}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			useTestTA(t)
+			admin, _, _ := tokens(t)
+			createFor(t, testSupi, "msisdn-0900000001", "A")
+			createFor(t, other, "msisdn-0900000002", "A")
+			own := []string{hashedCdrFilePathForSupi(testSupi), cdrDir + testSupi + ".cdr"}
+			for _, f := range append(own, hashedCdrFilePathForSupi(other)) {
+				if err := os.WriteFile(f, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if w := request(t, http.MethodDelete, del.path, admin, del.body); w.Code != http.StatusNoContent {
+				t.Fatalf("status %d body %s, want 204", w.Code, w.Body.String())
+			}
+			for _, f := range own {
+				if _, err := os.Stat(f); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("own CDR file still there: %v", err)
+				}
+			}
+			if _, err := os.Stat(hashedCdrFilePathForSupi(other)); err != nil {
+				t.Errorf("the other subscriber's CDR file: %v", err)
+			}
+		})
+	}
+}
+
+// Deleting a tenant left its subscribers active in the core.
+func TestDeleteTenantWithSubscribers(t *testing.T) {
+	mem, _ := useTestTA(t)
+	admin, _, _ := tokens(t)
+	createFor(t, testSupi, "msisdn-0900000000", "A")
+	if w := request(t, http.MethodDelete, "/api/tenant/A", admin, nil); w.Code != http.StatusConflict {
+		t.Errorf("status %d body %s, want 409", w.Code, w.Body.String())
+	}
+	mem.SetErr(taconn.ErrUnavailable) // unknown whether it has subscribers: refuse
+	if w := request(t, http.MethodDelete, "/api/tenant/A", admin, nil); w.Code != http.StatusInternalServerError {
+		t.Errorf("TA down: status %d, want 500", w.Code)
+	}
+}
+
+// Tenant users got an empty list of registered UEs: the filter looked in MongoDB.
+func TestRegisteredUEsOfTenant(t *testing.T) {
+	useTestTA(t)
+	createFor(t, testSupi, "msisdn-0900000001", "A")
+	createFor(t, "imsi-208930000000002", "msisdn-0900000002", "B")
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
+	sendResponseToClientFilterTenant(c, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
+		`[{"Supi":"` + testSupi + `"},{"Supi":"imsi-208930000000002"},{"Supi":"imsi-unknown"}]`))}, "A")
+	if got, want := w.Body.String(), `[{"Supi":"`+testSupi+`"}]`; got != want {
+		t.Errorf("tenant A sees %s, want %s", got, want)
+	}
+}
+
+// Any user could set the password of another user of the tenant, also of admin.
+func TestChangePassword(t *testing.T) {
+	useTestTA(t)
+	_, userA, _ := tokens(t)
+	const path = "/api/change-password"
+	if w := request(t, http.MethodPost, path, "", passwordChange{"old", "new"}); w.Code != http.StatusUnauthorized {
+		t.Errorf("no token: status %d, want 401", w.Code)
+	}
+	if w := request(t, http.MethodPost, path, userA, passwordChange{"old", ""}); w.Code != http.StatusBadRequest {
+		t.Errorf("empty new password: status %d, want 400", w.Code)
+	}
+
+	old, err := bcrypt.GenerateFromPassword([]byte("old"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		change passwordChange
+		want   int
+	}{
+		"right current password": {passwordChange{"old", "new"}, http.StatusOK},
+		"wrong current password": {passwordChange{"guess", "new"}, http.StatusForbidden},
+		"no current password":    {passwordChange{"", "new"}, http.StatusForbidden},
+		"too long for bcrypt":    {passwordChange{"old", strings.Repeat("x", 73)}, http.StatusBadRequest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hash, status, _ := newPasswordHash(string(old), tc.change)
+			if status != tc.want {
+				t.Fatalf("status %d, want %d", status, tc.want)
+			}
+			if status == http.StatusOK && bcrypt.CompareHashAndPassword([]byte(hash), []byte("new")) != nil {
+				t.Error("the hash is not the new password's")
+			}
+		})
 	}
 }

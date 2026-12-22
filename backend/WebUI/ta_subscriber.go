@@ -53,6 +53,10 @@ const msisdnPrefix = "msisdn-"
 // row must exist: it is the operator's way to delete the subscriber.
 const unreadablePlmn = "unreadable"
 
+// incompletePlmn is the PLMN column of a subscriber without data: a delete stopped halfway.
+// The row lets the user delete it again; without it, only a 409 on POST showed that it exists.
+const incompletePlmn = "incomplete"
+
 // errTaRecord: a TA record does not hold the JSON the webconsole expects.
 var errTaRecord = errors.New("unreadable TA record")
 
@@ -505,6 +509,9 @@ func taRowsOf(ctx context.Context, s provision.Subscriber) (rows []taRow, tenant
 		}
 		rows = append(rows, taRow{SubsListIE{PlmnID: plmn, UeId: s.SUPI, Gpsi: getMsisdn(am.Gpsis)}, tenant})
 	}
+	if len(rows) == 0 {
+		rows = []taRow{{SubsListIE{PlmnID: incompletePlmn, UeId: s.SUPI}, tenant}}
+	}
 	return rows, tenant, nil
 }
 
@@ -533,6 +540,19 @@ func taRowsForTenant(rows []taRow, isAdmin bool, tenantId string) []SubsListIE {
 		}
 	}
 	return out
+}
+
+// taSupisOfTenant returns the SUPIs of the tenant's subscribers. It reads every subscriber.
+func taSupisOfTenant(ctx context.Context, tenantId string) (map[string]bool, error) {
+	rows, err := taListRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	supis := make(map[string]bool)
+	for _, r := range taRowsForTenant(rows, false, tenantId) {
+		supis[r.UeId] = true
+	}
+	return supis, nil
 }
 
 // TaSupiByGPSI returns the SUPI of the subscriber with this GPSI (the TA's GPSI index).

@@ -27,8 +27,9 @@ const (
 
 // fakeOwners hands out owners with home DIDs like provision.HomeDIDs.
 type fakeOwners struct {
-	mu   sync.Mutex
-	next uint64
+	mu        sync.Mutex
+	next      uint64
+	retireErr error
 }
 
 func (f *fakeOwners) NewOwner(context.Context) (uint64, string, error) {
@@ -38,15 +39,21 @@ func (f *fakeOwners) NewOwner(context.Context) (uint64, string, error) {
 	return 100 + f.next, fmt.Sprintf("did:web:test:ue:%032x", 100+f.next), nil
 }
 
-func (f *fakeOwners) Retire(context.Context, string) error { return nil }
+func (f *fakeOwners) Retire(context.Context, string) error { return f.retireErr }
 
 // useTestTA connects the handlers to an in-memory TA for one test.
 func useTestTA(t *testing.T) (*tastore.MemBackend, *tastore.Store) {
 	t.Helper()
+	return useTestTAWith(t, &fakeOwners{})
+}
+
+func useTestTAWith(t *testing.T, owners *fakeOwners) (*tastore.MemBackend, *tastore.Store) {
+	t.Helper()
+	cdrDir = t.TempDir() + "/" // a delete removes CDR files: never the host's
 	mem := tastore.NewMemBackend()
 	store := tastore.New(mem)
 	dir := directory.New(store, 1, directory.Options{CacheTTL: -1})
-	SetTrustAnchor(provision.New(&fakeOwners{}, store, dir, provision.Options{}))
+	SetTrustAnchor(provision.New(owners, store, dir, provision.Options{}))
 	t.Cleanup(func() { SetTrustAnchor(nil) })
 	return mem, store
 }

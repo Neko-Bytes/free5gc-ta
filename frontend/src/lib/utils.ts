@@ -24,3 +24,9 @@ export function parseDataRate(rate: string | undefined): number {
             return 0;
     }
 }
+
+// incrementId counts the digits at the end of an ID up by one and keeps leading zeros:
+// "imsi-001010000000009" -> "imsi-001010000000010". An ID without digits stays as it is.
+export function incrementId(id: string): string {
+  return id.replace(/\d+$/, (digits) => (BigInt(digits) + BigInt(1)).toString().padStart(digits.length, "0"));
+}

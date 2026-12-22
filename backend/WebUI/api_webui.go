@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -231,22 +230,12 @@ func sendResponseToClient(c *gin.Context, response *http.Response) {
 }
 
 func sendResponseToClientFilterTenant(c *gin.Context, response *http.Response, tenantId string) {
-	// Subscription data.
-	filterTenantIdOnly := bson.M{"tenantId": tenantId}
-	amDataList, err := mongoapi.RestfulAPIGetMany(amDataColl, filterTenantIdOnly)
+	// [MONGO REMOVED] the tenant's subscribers come from the TA (decisions D47). Was:
+	// amDataList, err := mongoapi.RestfulAPIGetMany(amDataColl, filterTenantIdOnly)
+	supis, err := taSupisOfTenant(c.Request.Context(), tenantId)
 	if err != nil {
-		logger.ProcLog.Errorf("sendResponseToClientFilterTenant err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
+		taErrorResponse(c, "", err)
 		return
-	}
-
-	tenantCheck := func(supi string) bool {
-		for _, amData := range amDataList {
-			if supi == amData["ueId"] {
-				return true
-			}
-		}
-		return false
 	}
 
 	// Response data.
@@ -271,7 +260,7 @@ func sendResponseToClientFilterTenant(c *gin.Context, response *http.Response, t
 		for _, key := range m.MapKeys() {
 			if key.String() == "Supi" {
 				strct := m.MapIndex(key)
-				if tenantCheck(strct.Interface().(string)) {
+				if supis[strct.Interface().(string)] {
 					sliceData = append(sliceData, mapData)
 				}
 			}
@@ -563,17 +552,25 @@ func DeleteTenantByID(c *gin.Context) {
 	tenantId := c.Param("tenantId")
 	filterTenantIdOnly := bson.M{"tenantId": tenantId}
 
-	if err := mongoapi.RestfulAPIDeleteMany(amDataColl, filterTenantIdOnly); err != nil {
+	// [MONGO REMOVED] mongoapi.RestfulAPIDeleteMany(amDataColl, filterTenantIdOnly): the subscribers
+	// are in the TA. Deleting them retires their home DIDs for ever, so the admin does that first (D47).
+	supis, err := taSupisOfTenant(c.Request.Context(), tenantId)
+	if err != nil {
+		taErrorResponse(c, "", err)
+		return
+	}
+	if len(supis) != 0 {
+		c.JSON(http.StatusConflict, gin.H{
+			"cause": fmt.Sprintf("tenant still has %d subscriber(s): delete them first", len(supis)),
+		})
+		return
+	}
+	if err = mongoapi.RestfulAPIDeleteMany(userDataColl, filterTenantIdOnly); err != nil {
 		logger.ProcLog.Errorf("DeleteTenantByID err: %+v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{})
 		return
 	}
-	if err := mongoapi.RestfulAPIDeleteMany(userDataColl, filterTenantIdOnly); err != nil {
-		logger.ProcLog.Errorf("DeleteTenantByID err: %+v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{})
-		return
-	}
-	if err := mongoapi.RestfulAPIDeleteOne(tenantDataColl, filterTenantIdOnly); err != nil {
+	if err = mongoapi.RestfulAPIDeleteOne(tenantDataColl, filterTenantIdOnly); err != nil {
 		logger.ProcLog.Errorf("DeleteTenantByID err: %+v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{})
 		return
@@ -1590,18 +1587,18 @@ func PatchSubscriberByID(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-func removeCdrFile(cdrFilePath string) {
-	files, err := filepath.Glob(cdrFilePath + "*.cdr")
-	if err != nil {
-		logger.BillingLog.Warnf("CDR file not found in %s", cdrFilePath)
-	}
-
-	for _, file := range files {
-		if _, err = os.Stat(file); err == nil {
-			logger.BillingLog.Infof("Remove CDR file: %s", file)
-			if err = os.Remove(file); err != nil {
-				logger.BillingLog.Warnf("Failed to remove CDR file: %s\n", file)
-			}
+// removeCdrFiles removes the charging record files of one subscriber (new and old file name).
+// supi must be a stored subscriber's: it becomes part of a file name.
+func removeCdrFiles(supi string) {
+	for {
+		file, err := resolveCdrFilePathForSupi(supi)
+		if err != nil {
+			return // none left
+		}
+		if err = os.Remove(file); err != nil {
+			// Without the path: it may hold the SUPI.
+			logger.BillingLog.Warnf("Failed to remove a CDR file: %v", errors.Unwrap(err))
+			return
 		}
 	}
 }
@@ -1629,19 +1626,20 @@ func DeleteSubscriberByID(c *gin.Context) {
 		})
 		return
 	}
-	if _, ok = maySeeSubscriber(c, claims, supi); !ok {
+	exists, ok := maySeeSubscriber(c, claims, supi)
+	if !ok {
 		return
 	}
 	if err = TaDeleteSubscriber(c.Request.Context(), supi); err != nil {
 		taErrorResponse(c, supi, err)
 		return
 	}
+	if exists {
+		removeCdrFiles(supi)
+	}
 	// [MONGO REMOVED] MongoDB copy of the subscriber (decisions D37):
 	// var claims jwt.MapClaims = nil
 	// dbOperation(supi, servingPlmnId, "delete", nil, nil, claims, false)
-
-	CdrFilePath := "/tmp/webconsole/"
-	removeCdrFile(CdrFilePath)
 
 	c.Status(http.StatusNoContent)
 }
@@ -1677,12 +1675,16 @@ func DeleteMultipleSubscribers(c *gin.Context) {
 		if supi == "" {
 			continue // a GPSI without a SUPI: nothing to delete
 		}
-		if _, ok = maySeeSubscriber(c, claims, supi); !ok {
+		var exists bool
+		if exists, ok = maySeeSubscriber(c, claims, supi); !ok {
 			return
 		}
 		if err = TaDeleteSubscriber(c.Request.Context(), supi); err != nil {
 			taErrorResponse(c, s.UeId, err)
 			return
+		}
+		if exists {
+			removeCdrFiles(supi)
 		}
 		// [MONGO REMOVED] MongoDB copy of the subscriber (decisions D37):
 		// dbOperation("", "", "delete", nil, []*SubsListIE{{PlmnID: s.PlmnID, UeId: supi, Gpsi: s.Gpsi}},
@@ -1826,56 +1828,69 @@ func GetUEPDUSessionInfo(c *gin.Context) {
 	}
 }
 
+// passwordChange is the body of POST /api/change-password. encryptedPassword is the new
+// password in plain text; the name is the one of the User model.
+type passwordChange struct {
+	CurrentPassword   string `json:"currentPassword"`
+	EncryptedPassword string `json:"encryptedPassword"`
+}
+
+// ChangePasswordInfo changes the password of the logged-in user, never of another one: the
+// user comes from the token, not from the body (decisions D47).
 func ChangePasswordInfo(c *gin.Context) {
 	setCorsHeader(c)
 
-	// Need to get tenantId.
-	tenantId, err := GetTenantId(c)
-	if err != nil {
+	claims, ok := requireLogin(c)
+	if !ok {
+		return
+	}
+	var change passwordChange
+	if err := c.ShouldBindJSON(&change); err != nil {
 		logger.ProcLog.Errorln(err.Error())
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"cause": "Illegal or Nil token",
-		})
+		c.JSON(http.StatusBadRequest, gin.H{"cause": "JSON format incorrect"})
+		return
+	}
+	if change.EncryptedPassword == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"cause": "new password missing"})
 		return
 	}
 
-	var newUserData User
-	if err = c.ShouldBindJSON(&newUserData); err != nil {
-		logger.ProcLog.Errorln(err.Error())
-		c.JSON(http.StatusBadRequest, gin.H{})
-		return
-	}
-
-	filterEmailOnly := bson.M{"tenantId": tenantId, "email": newUserData.Email}
-	userDataInterface, err := mongoapi.RestfulAPIGetOne(userDataColl, filterEmailOnly)
+	filter := bson.M{"tenantId": claims["tenantId"], "userId": claims["sub"]}
+	stored, err := mongoapi.RestfulAPIGetOne(userDataColl, filter)
 	if err != nil {
 		logger.ProcLog.Errorf("ChangePassword err: %+v", err)
-	}
-	if len(userDataInterface) == 0 {
-		c.JSON(http.StatusNotFound, bson.M{})
+		c.JSON(http.StatusInternalServerError, gin.H{})
 		return
 	}
-
-	var userData User
-	err = json.Unmarshal(mapToByte(userDataInterface), &userData)
-	if err != nil {
-		logger.ProcLog.Errorf("JSON Unmarshal err: %+v", err)
+	if len(stored) == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"cause": "user not found"})
+		return
 	}
-
-	if newUserData.EncryptedPassword != "" {
-		hash, err_gen := bcrypt.GenerateFromPassword([]byte(newUserData.EncryptedPassword), DefaultBcryptCost)
-		if err_gen != nil {
-			logger.ProcLog.Errorf("GenerateFromPassword err: %+v", err_gen)
-		}
-		userData.EncryptedPassword = string(hash)
+	oldHash, _ := stored["encryptedPassword"].(string)
+	hash, status, cause := newPasswordHash(oldHash, change)
+	if status != http.StatusOK {
+		c.JSON(status, gin.H{"cause": cause})
+		return
 	}
-
-	userBsonM := toBsonM(userData)
-	if _, err_put := mongoapi.RestfulAPIPost(userDataColl, filterEmailOnly, userBsonM); err_put != nil {
-		logger.ProcLog.Errorf("PutUserByID err: %+v", err_put)
+	if _, err = mongoapi.RestfulAPIPost(userDataColl, filter, bson.M{"encryptedPassword": hash}); err != nil {
+		logger.ProcLog.Errorf("ChangePassword err: %+v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{})
+		return
 	}
+	c.JSON(http.StatusOK, gin.H{})
+}
 
-	c.JSON(http.StatusOK, userData)
+// newPasswordHash checks the current password and hashes the new one. A wrong password is 403,
+// not 401: the frontend logs the user out on 401.
+func newPasswordHash(oldHash string, change passwordChange) (hash string, status int, cause string) {
+	if bcrypt.CompareHashAndPassword([]byte(oldHash), []byte(change.CurrentPassword)) != nil {
+		return "", http.StatusForbidden, "current password incorrect"
+	}
+	b, err := bcrypt.GenerateFromPassword([]byte(change.EncryptedPassword), DefaultBcryptCost)
+	if err != nil { // bcrypt takes at most 72 bytes
+		return "", http.StatusBadRequest, "new password not accepted (at most 72 bytes)"
+	}
+	return string(b), http.StatusOK, ""
 }
 
 func OptionsSubscribers(c *gin.Context) {
