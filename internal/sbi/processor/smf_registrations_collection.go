@@ -24,7 +24,7 @@ func (p *Processor) QuerySmfRegListProcedure(c *gin.Context, collName string, ue
 	smfRegList, err := p.GetManyFromDBWithArg(collName, filter, mongoapi.COLLATION_STRENGTH_IGNORE_CASE)
 	if err != nil {
 		logger.DataRepoLog.Errorf("QuerySmfRegListProcedure err: %+v", err)
-		c.JSON(http.StatusOK, nil)
+		respondDBError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, smfRegList)

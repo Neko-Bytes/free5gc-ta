@@ -12,8 +12,8 @@
 // Rules (see docs/ta-integration/PLAN.md phase 5):
 //   - UDR never creates TA owners. Unknown subscriber → 404 USER_NOT_FOUND.
 //   - A TA failure is a 500 SYSTEM_FAILURE, never a 404.
-//   - PUT behaves like the MongoDB connector: top-level merge into an existing record.
-//   - Read-modify-write (PATCH, PUT merge) holds a per-key lock in this process.
+//   - PUT replaces the whole record (HTTP PUT; decisions D46), unlike MongoDB's $set.
+//   - Read-modify-write (PATCH) holds a per-key lock in this process.
 package tasdkdb
 
 import (
@@ -250,8 +250,9 @@ func (c *Connector) GetDataFromDBWithArg(coll string, filter bson.M, _ int) (
 }
 
 // PutDataToDB stores a record and reports whether one existed before (200/204 vs 201).
-// Like the MongoDB connector ($set), the top-level fields of data are merged into an
-// existing record; fields not in data are kept.
+// data is the whole new record: fields of the old one that are not in data are gone. The
+// models leave out false and empty fields, so a merge ($set, as MongoDB did) could never
+// clear a field, e.g. purgeFlag when a UE registers again.
 func (c *Connector) PutDataToDB(coll string, filter bson.M, data map[string]interface{}) (bool, error) {
 	ctx := opCtx()
 	t, err := c.resolve(ctx, coll, filter)
@@ -262,22 +263,15 @@ func (c *Connector) PutDataToDB(coll string, filter bson.M, data map[string]inte
 	if err != nil {
 		return false, err
 	}
-	before, _, err := t.b.store.Update(ctx, t.key(name), t.res.Type, func(current []byte) ([]byte, error) {
-		merged := map[string]interface{}{}
-		if current != nil {
-			if uerr := json.Unmarshal(current, &merged); uerr != nil {
-				return nil, fmt.Errorf("existing %s is not a JSON object: %w", name, uerr)
-			}
-		}
-		for k, v := range data {
-			merged[k] = v
-		}
-		return json.Marshal(merged)
-	})
+	record, err := json.Marshal(data)
+	if err != nil {
+		return false, fmt.Errorf("tasdkdb put %s: %w", name, err)
+	}
+	created, err := t.b.store.Put(ctx, t.key(name), t.res.Type, record)
 	if err != nil {
 		return false, err
 	}
-	return before != nil, nil
+	return !created, nil
 }
 
 // PatchDataToDBAndNotify applies a JSON Patch (RFC 6902) to one record. As in the
@@ -324,18 +318,6 @@ func (c *Connector) PatchDataToDBAndNotify(coll string, _ string, patchItem []mo
 		return nil, nil, fmt.Errorf("tasdkdb patch: %w", err)
 	}
 	return origValue, newValue, nil
-}
-
-// DeleteDataFromDB deletes one record. The interface has no error result, so errors
-// are logged. Handlers that must report a failure use DeleteOneFromDB.
-func (c *Connector) DeleteDataFromDB(coll string, filter bson.M) {
-	err := c.DeleteOneFromDB(coll, filter)
-	switch {
-	case errors.Is(err, ErrUserNotFound):
-		logger.DataRepoLog.Warnf("[tasdkdb] %v", err)
-	case err != nil:
-		logger.DataRepoLog.Errorf("[tasdkdb] %v", err)
-	}
 }
 
 // DeleteOneFromDB deletes one record. Like MongoDB, deleting a missing record is not
@@ -477,14 +459,21 @@ func (c *Connector) getMany(coll string, filter bson.M, foldCase bool) ([]map[st
 		return nil, err
 	}
 
+	// With a list parameter the prefix ends in a value: "smData_20893" is also a prefix of
+	// "smData_208930/...", another PLMN.
+	exact := t.res.List != nil && t.res.List.Param != ""
+
 	// Fields already used to pick owner and keys; old records do not contain them.
 	skip := map[string]bool{"ueId": true}
-	if t.res.List != nil && t.res.List.Param != "" {
+	if exact {
 		skip[t.res.List.Param] = true
 	}
 
 	names := make([]string, 0, len(records))
 	for name := range records {
+		if exact && !schema.InList(name, prefix) {
+			continue
+		}
 		names = append(names, name)
 	}
 	sort.Strings(names) // stable order for clients and tests

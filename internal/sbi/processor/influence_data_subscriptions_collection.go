@@ -107,7 +107,6 @@ func (p *Processor) ApplicationDataInfluenceDataInfluenceIdDeleteProcedure(
 	mapData, pd := p.GetDataFromDB(collName, filter)
 	if pd != nil && pd.Cause != "DATA_NOT_FOUND" {
 		logger.DataRepoLog.Errorf("ApplicationDataInfluenceDataInfluenceIdDeleteProcedure err: %+v", pd.Detail)
-		pd := util.ProblemDetailsUpspecified("")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
 		return
@@ -135,9 +134,7 @@ func (p *Processor) ApplicationDataInfluenceDataInfluenceIdDeleteProcedure(
 
 	if err := p.DeleteOneFromDB(collName, filter); err != nil {
 		logger.DataRepoLog.Errorf("InfluIdDelProcedure: %+v", err)
-		pd := util.ProblemDetailsUpspecified(err.Error())
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
-		c.JSON(int(pd.Status), pd)
+		respondDBError(c, err)
 		return
 	}
 

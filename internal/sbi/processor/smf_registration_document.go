@@ -54,7 +54,10 @@ func (p *Processor) DeleteSmfContextProcedure(c *gin.Context, collName string, u
 		logger.DataRepoLog.Error(err)
 	}
 	filter := bson.M{"ueId": ueId, "pduSessionId": pduSessionIdInt}
-	p.DeleteDataFromDB(collName, filter)
+	if err := p.DeleteOneFromDB(collName, filter); err != nil {
+		respondDBError(c, err)
+		return
+	}
 	c.Status(http.StatusNoContent)
 }
 

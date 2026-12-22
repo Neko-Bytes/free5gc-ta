@@ -27,7 +27,7 @@ type DbConnector interface {
 		map[string]interface{}, map[string]interface{}, error)
 	GetDataFromDB(collName string, filter bson.M) (map[string]interface{}, *models.ProblemDetails)
 	GetDataFromDBWithArg(collName string, filter bson.M, strength int) (map[string]interface{}, *models.ProblemDetails)
-	DeleteDataFromDB(collName string, filter bson.M)
+	// PutDataToDB replaces the whole record and reports whether one existed before.
 	PutDataToDB(collName string, filter bson.M, data map[string]interface{}) (bool, error)
 	GetManyFromDB(collName string, filter bson.M) ([]map[string]interface{}, error)
 	// GetManyFromDBWithArg is GetManyFromDB with a collation strength
@@ -38,7 +38,7 @@ type DbConnector interface {
 	// JSONPatchExtendDataToDB applies a JSON Patch (RFC 6902) to the field dataName of one
 	// record, like mongoapi.RestfulAPIJSONPatchExtend.
 	JSONPatchExtendDataToDB(collName string, filter bson.M, patchJSON []byte, dataName string) error
-	// DeleteOneFromDB is DeleteDataFromDB with an error result, like mongoapi.RestfulAPIDeleteOne.
+	// DeleteOneFromDB deletes one record; a missing record is not an error, like mongoapi.RestfulAPIDeleteOne.
 	DeleteOneFromDB(collName string, filter bson.M) error
 	DeleteOwnerFromDB(ueId string) error
 }

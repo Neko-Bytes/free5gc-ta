@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/schema"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/tastore"
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/bson"
 
@@ -37,13 +40,25 @@ func (f fakeDB) MergePatchDataToDB(string, bson.M, map[string]interface{}) error
 
 func (f fakeDB) JSONPatchExtendDataToDB(string, bson.M, []byte, string) error { return f.err }
 
+func (f fakeDB) DeleteOneFromDB(string, bson.M) error { return f.err }
+
 // Reads after a successful write (PATCH policy sm-data reads the result back).
 func (f fakeDB) GetDataFromDB(string, bson.M) (map[string]interface{}, *models.ProblemDetails) {
+	if f.err != nil {
+		return nil, database.ProblemFor(f.err)
+	}
 	return map[string]interface{}{}, nil
 }
 
 func (f fakeDB) GetManyFromDB(string, bson.M) ([]map[string]interface{}, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
 	return []map[string]interface{}{}, nil
+}
+
+func (f fakeDB) GetManyFromDBWithArg(coll string, filter bson.M, _ int) ([]map[string]interface{}, error) {
+	return f.GetManyFromDB(coll, filter)
 }
 
 const testUe = "imsi-208930000000001"
@@ -158,5 +173,148 @@ func TestSmDataPatchSuccessIs204(t *testing.T) {
 	})
 	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
 		t.Errorf("status %d body %q, want 204 and no body", w.Code, w.Body.String())
+	}
+}
+
+// A trust anchor failure must not look like "no data" (200, 404), a refusal (403) or a
+// done delete (204), and its internal text must not reach the client (D45, D46).
+func TestTAFailureIs500WithoutInternals(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const secret = "read owner=7 cat=0x03"
+	handlers := map[string]func(*Processor, *gin.Context){
+		"GET pfds": func(p *Processor, c *gin.Context) { p.GetApplicationDataPfdsFromDBProcedure(c, nil) },
+		"GET pfds by app": func(p *Processor, c *gin.Context) {
+			p.GetApplicationDataPfdsFromDBProcedure(c, []string{"app"})
+		},
+		"GET bdt-data": func(p *Processor, c *gin.Context) { p.PolicyDataBdtDataGetProcedure(c, "coll") },
+		"PUT bdt-data": func(p *Processor, c *gin.Context) {
+			p.PolicyDataBdtDataBdtReferenceIdPutProcedure(c, "coll", "b1", models.BdtData{})
+		},
+		"GET smf-registrations": func(p *Processor, c *gin.Context) { p.QuerySmfRegListProcedure(c, "coll", testUe) },
+		"GET sm-data": func(p *Processor, c *gin.Context) {
+			p.QuerySmDataProcedure(c, "coll", testUe, "20893", models.Snssai{}, "")
+		},
+		"GET influence-data": func(p *Processor, c *gin.Context) {
+			p.ApplicationDataInfluenceDataGetProcedure(c, "coll", []bson.M{{"dnn": "internet"}})
+		},
+		"PUT influence-data": func(p *Processor, c *gin.Context) {
+			p.ApplicationDataInfluenceDataInfluenceIdPutProcedure(c, "coll", "i1", &models.TrafficInfluData{})
+		},
+		"DELETE influence-data": func(p *Processor, c *gin.Context) {
+			p.ApplicationDataInfluenceDataInfluenceIdDeleteProcedure(c, "coll", "i1")
+		},
+		"GET usage-monitoring": func(p *Processor, c *gin.Context) {
+			p.PolicyDataUesUeIdSmDataUsageMonIdGetProcedure(c, "coll", "l1", testUe)
+		},
+		"PUT usage-monitoring": func(p *Processor, c *gin.Context) {
+			p.PolicyDataUesUeIdSmDataUsageMonIdPutProcedure(c, "coll", testUe, "l1", models.UsageMonData{})
+		},
+		"GET ue-policy-set": func(p *Processor, c *gin.Context) {
+			p.PolicyDataUesUeIdUePolicySetGetProcedure(c, "coll", testUe)
+		},
+		"DELETE usage-monitoring": func(p *Processor, c *gin.Context) {
+			p.PolicyDataUesUeIdSmDataUsageMonIdDeleteProcedure(c, "coll", testUe, "l1")
+		},
+		"DELETE pfd": func(p *Processor, c *gin.Context) {
+			p.DeleteApplicationDataIndividualPfdFromDBProcedure(c, "app")
+		},
+		"DELETE bdt-data": func(p *Processor, c *gin.Context) {
+			p.PolicyDataBdtDataBdtReferenceIdDeleteProcedure(c, "coll", "b1")
+		},
+		"DELETE smf-registration": func(p *Processor, c *gin.Context) {
+			p.DeleteSmfContextProcedure(c, "coll", testUe, "1")
+		},
+		"DELETE smsf-3gpp-access": func(p *Processor, c *gin.Context) {
+			p.DeleteSmsfContext3gppProcedure(c, "coll", testUe)
+		},
+		"DELETE smsf-non-3gpp-access": func(p *Processor, c *gin.Context) {
+			p.DeleteSmsfContextNon3gppProcedure(c, "coll", testUe)
+		},
+	}
+	for name, h := range handlers {
+		t.Run(name, func(t *testing.T) {
+			w := run(fakeDB{err: errors.New(secret)}, h)
+			if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), secret) {
+				t.Errorf("status %d body %s, want 500 without the internal text", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+// keyDB is a DbConnector that builds real schema keys, as tasdkdb does: a handler that
+// sends the wrong collection or parameter gets an error, which fakeDB cannot show.
+type keyDB struct {
+	database.DbConnector
+	recs map[string]map[string]interface{}
+}
+
+func (k keyDB) key(coll string, filter bson.M) (string, error) {
+	r, err := schema.Lookup(coll)
+	if err != nil {
+		return "", err
+	}
+	params := schema.Params{}
+	for n, v := range filter {
+		params[n] = fmt.Sprint(v)
+	}
+	return r.Key(params)
+}
+
+func (k keyDB) GetDataFromDB(coll string, filter bson.M) (map[string]interface{}, *models.ProblemDetails) {
+	key, err := k.key(coll, filter)
+	if err != nil {
+		return nil, database.ProblemFor(err)
+	}
+	if k.recs[key] == nil {
+		return nil, database.ProblemFor(tastore.ErrNotFound)
+	}
+	return k.recs[key], nil
+}
+
+func (k keyDB) PutDataToDB(coll string, filter bson.M, data map[string]interface{}) (bool, error) {
+	key, err := k.key(coll, filter)
+	if err != nil {
+		return false, err
+	}
+	k.recs[key] = data
+	return false, nil
+}
+
+func (k keyDB) MergePatchDataToDB(coll string, filter bson.M, patch map[string]interface{}) error {
+	key, err := k.key(coll, filter)
+	if err != nil {
+		return err
+	}
+	for n, v := range patch {
+		k.recs[key][n] = v
+	}
+	return nil
+}
+
+func (k keyDB) GetManyFromDB(string, bson.M) ([]map[string]interface{}, error) {
+	return []map[string]interface{}{}, nil
+}
+
+// PATCH sm-data with usage-monitoring data always answered 500: the handler built the key
+// from limitId, the schema from usageMonId.
+func TestSmDataPatchStoresUsageMonData(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	k := keyDB{recs: map[string]map[string]interface{}{
+		"smPolicy":    {},
+		"usageMon_l1": {"limitId": "l1", "ueId": testUe},
+	}}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	(&Processor{DbConnector: k}).PolicyDataUesUeIdSmDataPatchProcedure(c, "policyData.ues.smData.usageMonData",
+		testUe, map[string]models.UsageMonData{"l1": {UmLevel: "SERVICE_LEVEL"}, "l2": {}})
+	c.Writer.WriteHeaderNow()
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("status %d body %s, want 204", w.Code, w.Body.String())
+	}
+	if r := k.recs["usageMon_l1"]; r["umLevel"] != "SERVICE_LEVEL" || r["ueId"] != testUe {
+		t.Errorf("limit l1 = %v, want umLevel merged in", r)
+	}
+	if r := k.recs["usageMon_l2"]; r["limitId"] != "l2" {
+		t.Errorf("new limit l2 = %v, want it added", r)
 	}
 }

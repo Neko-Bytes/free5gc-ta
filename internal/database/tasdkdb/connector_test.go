@@ -102,25 +102,40 @@ func TestUnknownCollectionIs500(t *testing.T) {
 	wantProblem(t, pd, http.StatusInternalServerError, "SYSTEM_FAILURE")
 }
 
-func TestPutReportsExistedAndMergesLikeMongo(t *testing.T) {
+// PUT replaces the record (D46). The models omit false and empty fields, so with a merge
+// purgeFlag=true would survive the next registration of the UE.
+func TestPutReportsExistedAndReplaces(t *testing.T) {
 	c, _ := newTestConnector(t)
-	filter := bson.M{"ueId": ue, "servingPlmnId": "20893"}
+	coll, filter := "subscriptionData.contextData.amf3gppAccess", bson.M{"ueId": ue}
 
-	existed, err := c.PutDataToDB(amDataColl, filter, map[string]interface{}{"a": 1, "b": 1})
+	existed, err := c.PutDataToDB(coll, filter, map[string]interface{}{"amfInstanceId": "a", "purgeFlag": true})
 	if err != nil || existed {
 		t.Fatalf("first Put = (%v, %v), want (false, nil)", existed, err)
 	}
-	existed, err = c.PutDataToDB(amDataColl, filter, map[string]interface{}{"b": 2})
+	existed, err = c.PutDataToDB(coll, filter, map[string]interface{}{"amfInstanceId": "b"})
 	if err != nil || !existed {
 		t.Fatalf("second Put = (%v, %v), want (true, nil)", existed, err)
 	}
-	got, pd := c.GetDataFromDB(amDataColl, filter)
+	got, pd := c.GetDataFromDB(coll, filter)
 	if pd != nil {
 		t.Fatalf("Get: %+v", pd)
 	}
-	// Like MongoDB's $set: "a" is kept, "b" is replaced.
-	if got["a"] != float64(1) || got["b"] != float64(2) {
-		t.Errorf("record = %v, want a=1 b=2", got)
+	if len(got) != 1 || got["amfInstanceId"] != "b" {
+		t.Errorf("record = %v, want only amfInstanceId=b", got)
+	}
+}
+
+// "smData_20893" is a key prefix of "smData_208930/...": another PLMN's slices must not show up.
+func TestGetManySmDataOnlyThisPLMN(t *testing.T) {
+	c, b := newTestConnector(t)
+	for _, key := range []string{"smData_20893", "smData_20893/1-010203", "smData_208930", "smData_208930/1-010203"} {
+		seed(b, ueLoc(schema.CatSubscriptionData, key), []byte(`{"singleNssai":{"sst":1}}`))
+	}
+	for _, plmn := range []string{"20893", "208930"} {
+		got, err := c.GetManyFromDB(smDataColl, bson.M{"ueId": ue, "servingPlmnId": plmn})
+		if err != nil || len(got) != 2 {
+			t.Errorf("PLMN %s: got %d records (%v), want its own 2", plmn, len(got), err)
+		}
 	}
 }
 
@@ -325,7 +340,9 @@ func TestDeleteThenGetIs404(t *testing.T) {
 	if _, err := c.PutDataToDB(amDataColl, filter, map[string]interface{}{"a": 1}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	c.DeleteDataFromDB(amDataColl, filter)
+	if err := c.DeleteOneFromDB(amDataColl, filter); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
 	_, pd := c.GetDataFromDB(amDataColl, filter)
 	wantProblem(t, pd, http.StatusNotFound, "DATA_NOT_FOUND")
 }
@@ -373,16 +390,20 @@ func TestDeleteOwnerIsNotSupported(t *testing.T) {
 	}
 }
 
-// Twenty parallel PUTs, each adding its own field to the same record. Without the
+// Twenty parallel merge patches, each adding its own field to the same record. Without the
 // per-key lock in tastore.Update some fields would be lost (read-modify-write race).
-func TestParallelPutsDoNotLoseFields(t *testing.T) {
+func TestParallelPatchesDoNotLoseFields(t *testing.T) {
 	c, _ := newTestConnector(t)
 	filter := bson.M{"ueId": ue, "servingPlmnId": "20893"}
+	if _, err := c.PutDataToDB(amDataColl, filter, map[string]interface{}{}); err != nil {
+		t.Fatal(err)
+	}
 	var wg sync.WaitGroup
 	for i := range 20 {
 		wg.Go(func() {
-			if _, err := c.PutDataToDB(amDataColl, filter, map[string]interface{}{fmt.Sprintf("f%d", i): i}); err != nil {
-				t.Errorf("Put %d: %v", i, err)
+			err := c.MergePatchDataToDB(amDataColl, filter, map[string]interface{}{fmt.Sprintf("f%d", i): i})
+			if err != nil {
+				t.Errorf("Patch %d: %v", i, err)
 			}
 		})
 	}

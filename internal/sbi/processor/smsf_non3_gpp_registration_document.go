@@ -44,7 +44,10 @@ func (p *Processor) CreateSmsfContextNon3gppProcedure(
 
 func (p *Processor) DeleteSmsfContextNon3gppProcedure(c *gin.Context, collName string, ueId string) {
 	filter := bson.M{"ueId": ueId}
-	p.DeleteDataFromDB(collName, filter)
+	if err := p.DeleteOneFromDB(collName, filter); err != nil {
+		respondDBError(c, err)
+		return
+	}
 	c.Status(http.StatusNoContent)
 }
 

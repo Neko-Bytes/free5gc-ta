@@ -32,6 +32,7 @@ func (p *Processor) ApplicationDataInfluenceDataGetProcedure(c *gin.Context, col
 		influenceDataArray, err = p.GetManyFromDB(collName, bson.M{"$and": filter})
 		if err != nil {
 			logger.DataRepoLog.Errorf("ApplicationDataInfluenceDataGetProcedure err: %+v", err)
+			respondDBError(c, err)
 			return nil
 		}
 	}

@@ -77,12 +77,6 @@ func (m MongoDbConnector) GetDataFromDBWithArg(collName string, filter bson.M, s
 	return data, nil
 }
 
-func (m MongoDbConnector) DeleteDataFromDB(collName string, filter bson.M) {
-	if err := mongoapi.RestfulAPIDeleteOne(collName, filter); err != nil {
-		logger.DataRepoLog.Errorf("deleteDataFromDB: %+v", err)
-	}
-}
-
 func (m MongoDbConnector) PutDataToDB(collName string, filter bson.M, data map[string]interface{}) (bool, error) {
 	return mongoapi.RestfulAPIPutOne(collName, filter, data)
 }

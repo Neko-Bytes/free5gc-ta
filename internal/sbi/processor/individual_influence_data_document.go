@@ -73,12 +73,7 @@ func (p *Processor) ApplicationDataInfluenceDataInfluenceIdPutProcedure(
 	isExisted, err := p.PutDataToDB(collName, filter, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("ApplicationDataInfluenceDataInfluenceIdPutProcedure err: %+v", err)
-		problemDetails := &models.ProblemDetails{
-			Status: http.StatusInternalServerError,
-			Detail: err.Error(),
-		}
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, http.StatusText(int(problemDetails.Status)))
-		c.JSON(int(problemDetails.Status), problemDetails)
+		respondDBError(c, err)
 		return
 	}
 	if original == nil || !reflect.DeepEqual(*original, *request) {
