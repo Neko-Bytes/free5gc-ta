@@ -640,11 +640,10 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
 - Checks: tasdk gofmt, vet, `go test -race ./...`, golangci-lint 0; UDR `tasdkdb` + `processor` tests, lint 0;
   PCF `tadata` tests, lint 0; webconsole `WebUI`, `webui_service` tests. Not run: the container lab.
 
-## 2026-12-22 — `docker/Makefile` for the container lab, usable on other PCs
+## 2026-12-22 — `docker/Makefile` for the container lab
 
-- The Makefile handles only the core; the TA's lab is started by hand. Plain `make` lists the commands.
-- Not tied to one PC any more: `TA_DIR` (also in `compose.yaml`), `taDid` taken from the running TA,
-  free5gc-compose cloned at `887b9a1` if missing, `.gitmodules` with relative URLs instead of an SSH alias.
-- Run: `up`, `status`, `logs`, `ue` with an unknown IMSI (rejected), `ue-stop`; a fresh public clone in another
-  folder (submodules, free5gc-compose, mount paths, `taDid`), without starting containers from it. Dry run
-  only: `down`, `restart`, `clean`. Not run: a second PC.
+- Plain shortcuts for the core's docker commands; the TA's lab is started by hand. Plain `make` lists them.
+- `TA_DIR` in `compose.yaml` sets the path of trust-anchor; `.gitmodules` has relative URLs instead of an SSH
+  alias (checked with a fresh public clone).
+- Run: `up`, `status`, `logs`, `ue` with an unknown IMSI (rejected), `ue-stop`. Dry run only: `down`,
+  `restart`, `clean`.
