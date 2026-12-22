@@ -640,3 +640,10 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
 - Checks: tasdk gofmt, vet, `go test -race ./...`, golangci-lint 0; UDR `tasdkdb` + `processor` tests, lint 0;
   PCF `tadata` tests, lint 0; webconsole `WebUI`, `webui_service` tests. Not run: the container lab.
 
+## 2026-12-22 — `docker/Makefile` for the container lab
+
+- Targets for both labs (`up`, `down`, `restart`, `status`, `logs`, `clean`) and for UEs (`ue`, `ue-log`,
+  `ue-stop`). `up` stops before the core if `taDid` in a config is not the running TA's DID (`ta-check`).
+- Run: `up` (UDR, PCF, webui connected to the TA; first lab start with the D45 fixes), `status`, `logs`,
+  `ta-check` (also with a wrong `taDid`), `ue` with an unknown SUPI (rejected), `ue-stop`. Dry run only:
+  `down`, `restart`, `clean`.

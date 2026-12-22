@@ -23,6 +23,7 @@ charging rows (read by CHF) and the webui's users, tenants and profiles.
 ~/dfki/free5gc/docker/
   compose.yaml                   include the base file + overrides for free5gc-udr, free5gc-pcf, free5gc-webui;
                                  ueransim pinned by digest
+  Makefile                       shortcuts for the commands below; "make" lists them
   Dockerfile                     targets udr, pcf and webui
   Dockerfile.dockerignore        keeps node_modules, bin, public out of the build context
   config/udrcfg.yaml             free5gc-compose's file + [TA LAB] lines
@@ -46,6 +47,10 @@ mounts silently point to free5gc-compose's own files.
   with 10.100.200.0/24. Run `docker compose down` in one before `up` in the other.
 
 ## Start
+
+Short way, in `free5gc/docker`: `make up` starts the TA lab and the core, `make down` stops both and keeps
+all data, `make clean` also drops MongoDB and our images. `make ue SUPI=imsi-...` connects a UE. No target
+deletes the TA's data. The same by hand:
 
 ```
 cd ~/dfki/trust-anchor/deploy/tandem-lab-operator
