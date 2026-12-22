@@ -111,8 +111,10 @@ func Dial(ctx context.Context, cfg Config) (*Conn, error) {
 }
 
 // DialWithRetry calls Dial until it works, until ctx ends, or until the error cannot be
-// fixed by waiting (invalid config, rejected identity). onRetry, if not nil, is called
-// after each failed attempt, e.g. to log it.
+// fixed by waiting (invalid config, UNAUTHENTICATED). onRetry, if not nil, is called
+// after each failed attempt, e.g. to log it. A key the TA does not accept is retried:
+// the TA drops such a handshake without a TLS alert, so it looks like a TA that is down
+// (decisions D44; the TA log names the reason).
 func DialWithRetry(ctx context.Context, cfg Config, interval time.Duration,
 	onRetry func(attempt int, err error),
 ) (*Conn, error) {

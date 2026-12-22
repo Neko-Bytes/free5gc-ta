@@ -314,4 +314,6 @@ A `/code-review` of tasdk against the TA found eight issues; each was checked in
 - `MTLSAuth.establish` turned every `add_owner` error that was not UNAVAILABLE into `ErrUnauthenticated`, so
   a TA fault (INTERNAL, the only error the TA documents for `add_owner`) stopped the NF at start. Now the
   error keeps its kind (`mapErr`): INTERNAL is retried, UNAUTHENTICATED is not.
+- The `DialWithRetry` comment promised that a rejected identity is not retried. It is (D44): the comment
+  now says so. No code change.
 

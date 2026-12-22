@@ -630,4 +630,5 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
   categories without a link. Tests: `TestClear`, `TestDeleteValuesTasdkDidNotWrite` (2 cases).
 - `MTLSAuth.establish`: `add_owner` errors keep their kind. Test: `TestMTLSAddOwnerErrors` (INTERNAL retried,
   UNAUTHENTICATED not).
+- `DialWithRetry` comment corrected (a rejected key is retried, D44).
 
