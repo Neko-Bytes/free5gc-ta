@@ -142,6 +142,8 @@ Read the packages from the bottom up, in this order.
   - `Data` = `Records` (one value each) + `Sets` (all items of a list, e.g. all slices).
 - **Important rules:**
   - Order: Create = owner (home DID) → data → phonebook **last**. Delete = data → home DID → phonebook **last**.
+  - A Create that fails after the new owner removes the GPSI entry it wrote and retires the home DID,
+    also when ctx was cancelled (D45). The owner and any data already written stay in the TA (no delete).
   - All input is checked **before** a new owner (an owner can never be deleted again), the SUPI too
     (not empty, no surrounding spaces, at most 256 bytes).
   - `Create`, `Put` and `Delete` of the same SUPI take turns (`internal/keylock`). Without that, two

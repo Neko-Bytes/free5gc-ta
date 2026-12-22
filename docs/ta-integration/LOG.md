@@ -631,4 +631,6 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
 - `MTLSAuth.establish`: `add_owner` errors keep their kind. Test: `TestMTLSAddOwnerErrors` (INTERNAL retried,
   UNAUTHENTICATED not).
 - `DialWithRetry` comment corrected (a rejected key is retried, D44).
+- `provision.create`: undo (GPSI entry, home DID) after any failure past `NewOwner`. Test:
+  `TestCreateGivesUpAndRegistersNothing` (fails on the old code: GPSI left, DID not retired).
 

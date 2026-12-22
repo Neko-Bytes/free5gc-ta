@@ -196,17 +196,35 @@ func (p *Provisioner) create(ctx context.Context, supi string, d Data) (Subscrib
 	if err != nil {
 		return Subscriber{}, fmt.Errorf("provision create: new owner: %w", err)
 	}
+	gpsiTaken := false
+	// After a failure nothing may point at the new owner: a left GPSI entry would block the
+	// GPSI for every other SUPI, a left home DID would stay published. The owner itself
+	// stays in the TA (it has no delete). Not cancelled with ctx: the undo must still run.
+	fail := func(err error) (Subscriber, error) {
+		uctx := context.WithoutCancel(ctx) // each call has its own timeout (taconn, didservice)
+		errs := []error{fmt.Errorf("provision create (owner %d, not registered): %w", owner, err)}
+		if gpsiTaken {
+			if err := p.dir.RemoveGPSI(uctx, gpsi, supi); err != nil {
+				errs = append(errs, fmt.Errorf("undo GPSI entry: %w", err))
+			}
+		}
+		if err := p.owners.Retire(uctx, homeDID); err != nil {
+			errs = append(errs, fmt.Errorf("undo home DID: %w", err))
+		}
+		return Subscriber{}, errors.Join(errs...)
+	}
 	if gpsi != "" {
 		if err := p.dir.RegisterGPSI(ctx, gpsi, supi); err != nil {
-			return Subscriber{}, fmt.Errorf("provision create (owner %d, not registered): %w", owner, err)
+			return fail(err)
 		}
+		gpsiTaken = true
 	}
 	if err := p.apply(ctx, owner, plan, time.Now().Add(p.linkWait)); err != nil {
-		return Subscriber{}, fmt.Errorf("provision create (owner %d, not registered): %w", owner, err)
+		return fail(err)
 	}
 	// Last step: from now on the UDR can find the subscriber.
 	if err := p.dir.Register(ctx, supi, directory.Entry{OwnerID: owner, HomeDID: homeDID}); err != nil {
-		return Subscriber{}, fmt.Errorf("provision create (owner %d): %w", owner, err)
+		return fail(err)
 	}
 	return Subscriber{SUPI: supi, Owner: owner, p: p}, nil
 }

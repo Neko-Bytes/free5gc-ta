@@ -316,4 +316,8 @@ A `/code-review` of tasdk against the TA found eight issues; each was checked in
   error keeps its kind (`mapErr`): INTERNAL is retried, UNAUTHENTICATED is not.
 - The `DialWithRetry` comment promised that a rejected identity is not retried. It is (D44): the comment
   now says so. No code change.
+- A Create that failed after the new owner left its GPSI index entry (the GPSI was then blocked for every
+  other SUPI) and its home DID (published, without a key). Now it removes both, on a context that is not
+  cancelled. Not taken: treating a GPSI as free when its SUPI has no phonebook entry. That would hand the
+  GPSI of a create still in progress to another SUPI.
 

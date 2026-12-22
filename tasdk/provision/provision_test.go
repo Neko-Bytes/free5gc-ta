@@ -179,15 +179,28 @@ func TestCreateWaitsForTheLinkBeforeListing(t *testing.T) {
 
 func TestCreateGivesUpAndRegistersNothing(t *testing.T) {
 	p, ta, _ := newTest(t)
+	ctx := context.Background()
 	ta.denyFirst = 1 << 30 // never ready
 	p.linkWait = 20 * time.Millisecond
+	const gpsi = "msisdn-0900000001"
 
-	_, err := p.Create(context.Background(), supi, sample())
+	_, err := p.Create(ctx, supi, withGPSI(gpsi))
 	if !errors.Is(err, taconn.ErrDenied) {
 		t.Fatalf("error = %v, want ErrDenied", err)
 	}
-	if _, err := p.Lookup(context.Background(), supi); !errors.Is(err, ErrNotFound) {
+	if _, err := p.Lookup(ctx, supi); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("subscriber must not be visible after a failed Create, Lookup error = %v", err)
+	}
+	// Nothing may point at the unused owner: no GPSI entry, no published home DID.
+	if got, err := p.dir.LookupGPSI(ctx, gpsi); !errors.Is(err, ErrNotFound) {
+		t.Errorf("GPSI index after a failed Create -> %q, %v; want not found", got, err)
+	}
+	if order := ta.order(); !slices.Contains(order, "retire "+homeDIDOf(ta.nextOwner)) {
+		t.Errorf("home DID of the unused owner not retired: %v", order)
+	}
+	ta.denyFirst = 0
+	if _, err := p.Create(ctx, "imsi-other", withGPSI(gpsi)); err != nil {
+		t.Errorf("another SUPI cannot take the GPSI: %v", err)
 	}
 }
 
