@@ -16,7 +16,7 @@
 [submodule "pcf"]
 	path = NFs/pcf
 	; upstream: https://github.com/free5gc/pcf.git (PCF reads the trust anchor, decisions D36)
-	url = git@github-free5gc:Neko-Bytes/free5gc-ta.git
+	url = ../free5gc-ta.git
 	branch = submodule-pcf-ta-sdk
 [submodule "smf"]
 	path = NFs/smf
@@ -29,14 +29,14 @@
 ; 	url = https://github.com/free5gc/udr.git
 [submodule "NFs/udr"]
     path = NFs/udr
-    url = git@github-free5gc:Neko-Bytes/free5gc-ta.git
+    url = ../free5gc-ta.git
 	branch = submodule-udr-ta-sdk
 [submodule "upf"]
 	path = NFs/upf
 	url = https://github.com/free5gc/go-upf.git
 [submodule "webconsole"]
 	path = webconsole
-	url = git@github-free5gc:Neko-Bytes/free5gc-ta.git
+	url = ../free5gc-ta.git
 	branch = submodule-webconsole-ta-sdk
 [submodule "chf"]
 	path = NFs/chf

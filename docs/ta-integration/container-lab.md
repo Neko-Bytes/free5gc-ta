@@ -48,9 +48,11 @@ mounts silently point to free5gc-compose's own files.
 
 ## Start
 
-Short way, in `free5gc/docker`: `make up`, `make down`, `make ue IMSI=...`; plain `make` lists all commands.
-`make clean` deletes the core and its MongoDB data, never the TA's data. With `make` the start banner shows
-`dev` instead of a commit. The same by hand:
+Short way: start the TA's operator lab (first three commands below), then run `make up` in `free5gc/docker`.
+Plain `make` lists all commands and what a new PC needs. The Makefile handles only the core. It clones
+free5gc-compose if it is missing and writes the running TA's DID into `taDid` of our three configs. If
+trust-anchor is not next to free5gc: `export TA_DIR=/path/to/trust-anchor`. With `make` the start banner
+shows `dev` instead of a commit. The same by hand:
 
 ```
 cd ~/dfki/trust-anchor/deploy/tandem-lab-operator
