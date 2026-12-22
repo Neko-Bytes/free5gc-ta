@@ -96,16 +96,16 @@ func (a MTLSAuth) outgoing(ctx context.Context) context.Context { return ctx }
 
 // establish calls add_owner, which binds our DID to an owner (or returns the one already
 // bound: the same key always gets the same owner). Before it, only get_ta_id works.
+// The TA checks the identity in the handshake, so add_owner itself fails only with a
+// server fault (INTERNAL, trust-anchor src/api/rpc.rs add_owner) or with UNAUTHENTICATED
+// for a key revoked on this connection. mapErr keeps that kind: DialWithRetry retries
+// the first and stops on the second.
 func (a MTLSAuth) establish(ctx context.Context, c *Conn) (uint64, error) {
 	cctx, cancel := c.callCtx(ctx)
 	defer cancel()
 	res, err := c.rpc.AddOwner(cctx, &pb.AddOwner{})
 	if err != nil {
-		err = mapErr("add_owner as "+a.did(), err)
-		if errors.Is(err, ErrUnavailable) || errors.Is(err, context.Canceled) {
-			return 0, err // the TA is not reachable (yet): DialWithRetry tries again
-		}
-		return 0, fmt.Errorf("%w: TA rejected %s: %w", ErrUnauthenticated, a.did(), err)
+		return 0, mapErr("add_owner as "+a.did(), err)
 	}
 	if res.GetOwnerId() == 0 {
 		return 0, fmt.Errorf("taconn add_owner: %w: TA returned owner 0", ErrInternal)

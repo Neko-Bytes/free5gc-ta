@@ -628,4 +628,6 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
   (linked empty, unlinked), `TestCreateWaitsForTheLinkBeforeListing` (fails without the retry).
 - `tastore.Clear` (raw, no decode, skips empty keys and `"\x00"`); `provision.Delete` uses it and skips
   categories without a link. Tests: `TestClear`, `TestDeleteValuesTasdkDidNotWrite` (2 cases).
+- `MTLSAuth.establish`: `add_owner` errors keep their kind. Test: `TestMTLSAddOwnerErrors` (INTERNAL retried,
+  UNAUTHENTICATED not).
 

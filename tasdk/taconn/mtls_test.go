@@ -294,7 +294,8 @@ func TestMTLSAddOwnerErrors(t *testing.T) {
 		want  error
 		retry bool
 	}{
-		{"refused", status.Error(codes.Internal, "boom"), "", ErrUnauthenticated, false},
+		{"TA fault (INTERNAL)", status.Error(codes.Internal, "boom"), "", ErrInternal, true},
+		{"key revoked", status.Error(codes.Unauthenticated, "no longer an authentication key"), "", ErrUnauthenticated, false},
 		{"TA busy", status.Error(codes.Unavailable, "later"), "", ErrUnavailable, true},
 		{"other TA ID", nil, "ta-other", ErrInternal, true},
 	}

@@ -311,4 +311,7 @@ A `/code-review` of tasdk against the TA found eight issues; each was checked in
   it, as the TA documents a delete. A category the core has no link to any more is skipped: the core can
   neither read nor empty it, the values are the owner's. The home DID and the phonebook entry are still
   removed, so the subscription ends.
+- `MTLSAuth.establish` turned every `add_owner` error that was not UNAVAILABLE into `ErrUnauthenticated`, so
+  a TA fault (INTERNAL, the only error the TA documents for `add_owner`) stopped the NF at start. Now the
+  error keeps its kind (`mapErr`): INTERNAL is retried, UNAUTHENTICATED is not.
 

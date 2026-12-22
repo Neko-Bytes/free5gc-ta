@@ -39,9 +39,10 @@ Read the packages from the bottom up, in this order.
     with it (`trust-anchor/docs/free5gc-ta-tandem-integration.md`, "Timing"). Restart with a valid key.
     The latch fires only if a call reaches the TA in the 10 s before it closes the revoked connection;
     after that the TA drops new connections at the handshake, which looks like `ErrUnavailable` (D44).
-  - The owner check at startup (`establish`, an `add_owner`) retries only `ErrUnavailable`. Any other
-    answer means the TA refused the key and becomes `ErrUnauthenticated`: a wrong key must stop the
-    start, not retry for ever. The fake TA in `conn_test.go` answers the same way.
+  - The owner check at startup (`establish`, an `add_owner`) keeps the TA's error kind. The TA checks the
+    key in the handshake, so `add_owner` fails only with INTERNAL (a server fault: retried) or
+    UNAUTHENTICATED (a key revoked on this connection: not retried). A wrong key never gets that far: the
+    TA drops the handshake, which looks like `ErrUnavailable` (D44).
   - `MTLSAuth` accepts the TA only if its certificate's single `did:` SAN URI is `TADID` and its key
     is the key in that DID. `TADID` comes from config, never from `get_ta_id` (the answer would come
     over the connection it has to vouch for). No CA and no host name check: the TA's certificate is
