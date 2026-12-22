@@ -633,4 +633,10 @@ webui_service, factory) 0. Decision D38 (new SUPI per run). Not run: TestRegistr
 - `DialWithRetry` comment corrected (a rejected key is retried, D44).
 - `provision.create`: undo (GPSI entry, home DID) after any failure past `NewOwner`. Test:
   `TestCreateGivesUpAndRegistersNothing` (fails on the old code: GPSI left, DID not retired).
+- UDR `tasdkdb.Problem`: generic Detail (UDR commit). Test: `TestTAErrorDoesNotLeakTheSUPI` also checks for
+  TA internals.
+- `internal/redact` (moved from `directory`); `HomeDIDs` errors hide the home DID's `<id>`. Test:
+  `TestHomeDIDsGivesUpAfterWait`.
+- Checks: tasdk gofmt, vet, `go test -race ./...`, golangci-lint 0; UDR `tasdkdb` + `processor` tests, lint 0;
+  PCF `tadata` tests, lint 0; webconsole `WebUI`, `webui_service` tests. Not run: the container lab.
 

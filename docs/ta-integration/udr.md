@@ -85,7 +85,7 @@ into an answer with `database.ProblemFor(err)` (= `tasdkdb.Problem`):
 | unknown subscriber (`tasdkdb.ErrUserNotFound`) | 404 `USER_NOT_FOUND` |
 | missing record (`tastore.ErrNotFound`) | 404 `DATA_NOT_FOUND` |
 | patch cannot be decoded or applied (`tasdkdb.ErrBadPatch`) | 403 `MODIFY_NOT_ALLOWED` |
-| anything else (TA down, access denied, ...) | 500 `SYSTEM_FAILURE` |
+| anything else (TA down, access denied, ...) | 500 `SYSTEM_FAILURE`, generic Detail; the full error only in the UDR log (D45) |
 
 Before (upstream code): 7 PUT handlers logged the error and answered 204/200; 6 PATCH handlers
 answered 403 for every error (the SQN PATCH even with status 500 and a 403 body); 2 answered 500 also

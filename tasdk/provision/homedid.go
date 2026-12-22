@@ -5,9 +5,11 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/didservice"
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/internal/redact"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/taconn"
 )
 
@@ -104,9 +106,15 @@ func (h *HomeDIDs) NewOwner(ctx context.Context) (uint64, string, error) {
 		err = h.dids.RemoveKey(ctx, homeDID, didservice.EnrollmentFragment)
 	}
 	if err != nil {
-		return 0, "", errors.Join(fmt.Errorf("enroll %s: %w", homeDID, err), h.forget(ctx, homeDID))
+		return 0, "", hideHomeDID(errors.Join(fmt.Errorf("enroll %s: %w", homeDID, err), h.forget(ctx, homeDID)), homeDID)
 	}
 	return owner, homeDID, nil
+}
+
+// hideHomeDID replaces the home DID's <id> in an error text. It names one subscriber, and
+// it comes back in DIDs (taconn, the TA) and in the DID service URLs (/internal/ue/<id>).
+func hideHomeDID(err error, homeDID string) error {
+	return redact.As(err, homeDID[strings.LastIndex(homeDID, ":")+1:], "<id>")
 }
 
 func (h *HomeDIDs) enrollWithRetry(ctx context.Context, homeDID string) (uint64, error) {
@@ -141,7 +149,7 @@ func (h *HomeDIDs) forget(ctx context.Context, homeDID string) error {
 // Retire deletes the home DID at the DID service (REST call DELETE /internal/ue/{id}).
 func (h *HomeDIDs) Retire(ctx context.Context, homeDID string) error {
 	if err := h.dids.Delete(ctx, homeDID); err != nil && !errors.Is(err, didservice.ErrNotFound) {
-		return err
+		return hideHomeDID(err, homeDID)
 	}
 	return nil
 }

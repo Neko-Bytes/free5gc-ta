@@ -320,4 +320,10 @@ A `/code-review` of tasdk against the TA found eight issues; each was checked in
   other SUPI) and its home DID (published, without a key). Now it removes both, on a context that is not
   cancelled. Not taken: treating a GPSI as free when its SUPI has no phonebook entry. That would hand the
   GPSI of a create still in progress to another SUPI.
+- UDR's 500 answers carried the whole error text (owner IDs, keys, the core's DID) to other NFs. Now the
+  Detail is generic and the text stays in the UDR log.
+- Errors from `provision.HomeDIDs` carried the home DID into the webconsole log. Its `<id>` is now replaced,
+  also in DID service URLs. The redaction wrapper moved from `directory` to `tasdk/internal/redact`.
+- Not done: upstream UDR's GIN access log writes request URLs with SUPIs (`/subscription-data/imsi-...`).
+  It is outside tasdk and the same in every free5gc NF; it needs its own decision.
 

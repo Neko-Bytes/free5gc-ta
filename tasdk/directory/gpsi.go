@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/internal/redact"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/schema"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/tastore"
 )
@@ -44,7 +45,7 @@ func (d *Directory) LookupGPSI(ctx context.Context, gpsi string) (string, error)
 	}
 	data, err := d.store.Get(ctx, d.gpsiKey(gpsi))
 	if err != nil {
-		return "", fmt.Errorf("directory lookup gpsi: %w", redactAs(err, gpsi, "<gpsi>"))
+		return "", fmt.Errorf("directory lookup gpsi: %w", redact.As(err, gpsi, "<gpsi>"))
 	}
 	supi, err := decodeGPSIEntry(data)
 	if err != nil {
@@ -81,7 +82,7 @@ func (d *Directory) RegisterGPSI(ctx context.Context, gpsi, supi string) error {
 		return nil, nil // already mapped to supi: write nothing
 	})
 	if err != nil {
-		return fmt.Errorf("directory register gpsi: %w", redactAs(redact(err, supi), gpsi, "<gpsi>"))
+		return fmt.Errorf("directory register gpsi: %w", redact.As(hideSUPI(err, supi), gpsi, "<gpsi>"))
 	}
 	return nil
 }
@@ -103,7 +104,7 @@ func (d *Directory) RemoveGPSI(ctx context.Context, gpsi, supi string) error {
 		return nil
 	}
 	if _, err := d.store.Delete(ctx, d.gpsiKey(gpsi)); err != nil {
-		return fmt.Errorf("directory remove gpsi: %w", redactAs(err, gpsi, "<gpsi>"))
+		return fmt.Errorf("directory remove gpsi: %w", redact.As(err, gpsi, "<gpsi>"))
 	}
 	return nil
 }

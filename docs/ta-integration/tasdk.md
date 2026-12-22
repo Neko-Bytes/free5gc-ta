@@ -142,6 +142,8 @@ Read the packages from the bottom up, in this order.
   - `Data` = `Records` (one value each) + `Sets` (all items of a list, e.g. all slices).
 - **Important rules:**
   - Order: Create = owner (home DID) → data → phonebook **last**. Delete = data → home DID → phonebook **last**.
+  - Errors from `HomeDIDs` show a home DID as `did:...:ue:<id>`: it names one subscriber, and the
+    webconsole logs these errors (`internal/redact`, shared with `directory`'s SUPI and GPSI redaction; D45).
   - A Create that fails after the new owner removes the GPSI entry it wrote and retires the home DID,
     also when ctx was cancelled (D45). The owner and any data already written stay in the TA (no delete).
   - All input is checked **before** a new owner (an owner can never be deleted again), the SUPI too

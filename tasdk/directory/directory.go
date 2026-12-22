@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Neko-Bytes/free5gc-ta/tasdk/internal/redact"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/schema"
 	"github.com/Neko-Bytes/free5gc-ta/tasdk/tastore"
 )
@@ -115,7 +116,7 @@ func (d *Directory) Lookup(ctx context.Context, supi string) (Entry, error) {
 	// must not wait for each other.
 	data, err := d.store.Get(ctx, d.key(supi))
 	if err != nil {
-		return Entry{}, fmt.Errorf("directory lookup: %w", redact(err, supi))
+		return Entry{}, fmt.Errorf("directory lookup: %w", hideSUPI(err, supi))
 	}
 	e, err = decodeEntry(data)
 	if err != nil {
@@ -145,7 +146,7 @@ func (d *Directory) Register(ctx context.Context, supi string, e Entry) error {
 		return data, nil
 	})
 	if err != nil {
-		return fmt.Errorf("directory register: %w", redact(err, supi))
+		return fmt.Errorf("directory register: %w", hideSUPI(err, supi))
 	}
 	d.toCache(supi, e)
 	return nil
@@ -158,7 +159,7 @@ func (d *Directory) Remove(ctx context.Context, supi string) error {
 	// entry again. Also on error: the state in the TA is then unknown, so ask it next time.
 	d.Forget(supi)
 	if err != nil {
-		return fmt.Errorf("directory remove: %w", redact(err, supi))
+		return fmt.Errorf("directory remove: %w", hideSUPI(err, supi))
 	}
 	return nil
 }
@@ -183,7 +184,7 @@ func (d *Directory) List(ctx context.Context) (map[string]Entry, error) {
 	for name, data := range records {
 		e, err := decodeEntry(data)
 		if err != nil {
-			return nil, fmt.Errorf("directory list: %w", redact(err, name))
+			return nil, fmt.Errorf("directory list: %w", hideSUPI(err, name))
 		}
 		out[strings.TrimPrefix(name, schema.PhonebookPrefix)] = e
 	}
@@ -227,27 +228,9 @@ func (d *Directory) put(supi string, e Entry) {
 	d.cache[supi] = cached{entry: e, expires: d.now().Add(d.ttl)}
 }
 
-// redact hides a subscriber identifier in an error text (it can come back in the key
-// that tastore and taconn print), so that it does not reach logs or answers. The
-// error chain stays intact for errors.Is and errors.As.
-func redact(err error, id string) error { return redactAs(err, id, "<supi>") }
-
-// redactAs is redact with another placeholder (e.g. "<gpsi>").
-func redactAs(err error, id, placeholder string) error {
-	if err == nil || id == "" {
-		return err
-	}
-	return redactedError{err: err, id: id, placeholder: placeholder}
-}
-
-type redactedError struct {
-	err         error
-	id          string
-	placeholder string
-}
-
-func (r redactedError) Error() string { return strings.ReplaceAll(r.err.Error(), r.id, r.placeholder) }
-func (r redactedError) Unwrap() error { return r.err }
+// hideSUPI hides a SUPI in an error text (it can come back in the key that tastore and
+// taconn print).
+func hideSUPI(err error, id string) error { return redact.As(err, id, "<supi>") }
 
 // decodeEntry reads {"ownerId":5,"homeDid":"..."}.
 func decodeEntry(data []byte) (Entry, error) {

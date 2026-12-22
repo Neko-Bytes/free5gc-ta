@@ -116,11 +116,16 @@ func TestHomeDIDsGivesUpAfterWait(t *testing.T) {
 	log := &callLog{}
 	h := newTestHomeDIDs(t, log, 1<<30, taconn.ErrUnavailable)
 	h.wait = 20 * time.Millisecond
-	if _, _, err := h.NewOwner(context.Background()); !errors.Is(err, taconn.ErrUnavailable) {
+	_, _, err := h.NewOwner(context.Background())
+	if !errors.Is(err, taconn.ErrUnavailable) {
 		t.Fatalf("err = %v, want ErrUnavailable", err)
 	}
 	if !strings.HasSuffix(log.String(), "delete") {
 		t.Errorf("the unused home DID was not deleted: %s", log)
+	}
+	// The home DID names one subscriber: it must not reach the webconsole log.
+	if id := fakeHomeDID[strings.LastIndex(fakeHomeDID, ":")+1:]; strings.Contains(err.Error(), id) {
+		t.Errorf("error text contains the home DID: %v", err)
 	}
 }
 
